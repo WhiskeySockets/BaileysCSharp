@@ -13,28 +13,36 @@ using BaileysCSharp.Core.WABinary;
 using BaileysCSharp.Core.Signal.LibSignal;
 using Google.Protobuf;
 using Proto;
-using System.Collections.Concurrent;
 using System.Diagnostics.CodeAnalysis;
+using System.Net.WebSockets;
 using System.Text;
 using System.Xml.Linq;
 using static BaileysCSharp.Core.Utils.GenericUtils;
 using static BaileysCSharp.Core.WABinary.Constants;
-using static System.Runtime.InteropServices.JavaScript.JSType;
 
 namespace BaileysCSharp.Core.Socket
 {
     public abstract class BaseSocket : IDisposable
     {
-        protected ConcurrentDictionary<string, TaskCompletionSource<BinaryNode>> waits = new ConcurrentDictionary<string, TaskCompletionSource<BinaryNode>>();
-
         private string[] Browser = ["Ubuntu", "Chrome", "20.0.04",];
-        protected AbstractSocketClient WS;
         private NoiseHandler noise;
-        private CancellationTokenSource qrTimerToken;
-        //public Thread keepAliveThread;
-        public CancellationTokenSource keepAliveToken;
-        public DateTime? lastReceived;
+        private CancellationTokenSource? qrTimerToken;
+        private CancellationTokenSource? keepAliveCts;
+        private KeepAliveLoop? keepAlive;
+        private SocketConnection? connection;
+        private readonly PendingQueries pendingQueries = new();
+        private TaskCompletionSource<BinaryNode>? handshakeWaiter;
+        private int closedFlag;
+
+        /// <summary>Time of the last inbound frame of the current connection (Baileys <c>lastDateRecv</c>).</summary>
+        public DateTime? lastReceived => keepAlive?.LastReceived?.LocalDateTime;
         public KeyPair EphemeralKeyPair { get; set; }
+
+        /// <summary>Difference between the server clock and the local clock in milliseconds, from the <c>t</c> attribute of <c>success</c>/<c>pair-success</c>.</summary>
+        public long ServerTimeOffsetMs { get; private set; }
+
+        /// <summary>True while the WebSocket of the current connection is open and not being stopped.</summary>
+        public bool IsConnected => connection?.IsOpen ?? false;
 
         protected Dictionary<string, int> MessageRetries = new Dictionary<string, int>();
         protected Dictionary<string, Func<BinaryNode, Task<bool>>> events = new Dictionary<string, Func<BinaryNode, Task<bool>>>();
@@ -58,43 +66,31 @@ namespace BaileysCSharp.Core.Socket
         public SocketConfig SocketConfig { get; }
         public SignalKeyStore Keys { get; }
 
+        private TimeProvider Time => SocketConfig.TimeProvider;
+
         public void Dispose()
         {
             End(new Boom("Connection closed"));
-            WS.Disconnect();
-            keepAliveToken?.Cancel();
-            keepAliveTimer?.Dispose();
-
-            WS.Opened -= Client_Opened;
-            WS.Disconnected -= Client_Disconnected;
-            WS.MessageReceived -= Client_MessageReceived;
-            WS.ConnectFailed -= OnFailure_Connection;
+            keepAliveCts?.Cancel();
+            connection?.Dispose();
 
             Store.Destroy();
             Store.DisposeDb();
             Logger.Dispose();
             EV.Dispose();
             Repository.Dispose();
-            WS.Dispose();
             Store.Dispose();
             Keys.Dispose();
             events.Clear();
             qrTimerToken?.Cancel();
             qrTimerToken?.Dispose();
+            keepAliveCts?.Dispose();
             MessageRetries.Clear();
-        }
-
-        private void OnFailure_Connection(object? sender, EventArgs e)
-        {
-            _ = OnFailure(new BinaryNode() { attrs = new() });
         }
 
         public void EndConnection(bool destroyStore = false)
         {
             End(new Boom("Connection closed"));
-            WS.Disconnect();
-            keepAliveToken?.Cancel();
-            keepAliveTimer?.Dispose();
 
             if (destroyStore)
             {
@@ -130,9 +126,7 @@ namespace BaileysCSharp.Core.Socket
             Keys = config.Auth.Keys;
             Logger = config.Logger;
 
-            WS = new WebSocketClient(this);
             InitStores();
-            events["frame"] = OnFrame;
             events["CB:xmlstreamend"] = StreamEnd;
             events["CB:iq,type:set,pair-device"] = OnPairDevice;
             events["CB:iq,,pair-success"] = OnPairSuccess;
@@ -141,10 +135,8 @@ namespace BaileysCSharp.Core.Socket
             events["CB:failure"] = OnFailure;
             events["CB:ib,,downgrade_webclient"] = DowngradeWebClient;
             events["CB:ib,,edge_routing"] = EdgeRouting;
+            events["CB:ib,,offline_preview"] = OfflinePreview;
             events["CB:ib,,offline"] = HandleOfflineSyncDone;
-
-            events["CB:edge_routing,id:abcd"] = EdgeRouting;
-            events["CB:edge_routing,id:abcd,routing_info"] = EdgeRouting;
         }
 
         private Task<bool> EdgeRouting(BinaryNode node)
@@ -154,9 +146,23 @@ namespace BaileysCSharp.Core.Socket
             if (routingInfo?.content != null)
             {
                 Creds.RoutingInfo = routingInfo.ToByteArray();
+                EV.Emit(EmitType.Update, Creds);
             }
 
             return Task.FromResult(true);
+        }
+
+        private async Task<bool> OfflinePreview(BinaryNode node)
+        {
+            Logger.Info("offline preview received");
+            await SendNodeAsync(new BinaryNode("ib")
+            {
+                content = new BinaryNode[]
+                {
+                    new BinaryNode("offline_batch") { attrs = new Dictionary<string, string> { { "count", "100" } } }
+                }
+            });
+            return true;
         }
 
         private Task<bool> HandleOfflineSyncDone(BinaryNode node)
@@ -176,250 +182,160 @@ namespace BaileysCSharp.Core.Socket
             return Task.FromResult(true);
         }
 
-        #region Receiving
-        private static Timer keepAliveTimer;
-        private void StartKeepAliveRequest()
-        {
-            keepAliveToken?.Cancel();
-            keepAliveTimer?.Dispose();
-            lastReceived = null;
-            keepAliveToken = new CancellationTokenSource();
-            keepAliveTimer = new System.Threading.Timer(async (e) => {
-                await KeepAliveHandler(keepAliveToken.Token);
-            }, null,
-            TimeSpan.FromMilliseconds(SocketConfig.KeepAliveIntervalMs),
-            TimeSpan.FromMilliseconds(SocketConfig.KeepAliveIntervalMs));
+        #region Keep alive
 
+        private void StartKeepAliveRequest(SocketConnection conn)
+        {
+            keepAliveCts?.Cancel();
+            keepAliveCts = CancellationTokenSource.CreateLinkedTokenSource(conn.Token);
+            keepAlive?.Start(keepAliveCts.Token);
         }
 
-        private async Task KeepAliveHandler(CancellationToken cancellationToken = default)
+        private KeepAliveLoop CreateKeepAlive(SocketConnection conn)
         {
-            try
-            {
-                if (!lastReceived.HasValue)
+            return new KeepAliveLoop(
+                TimeSpan.FromMilliseconds(SocketConfig.KeepAliveIntervalMs),
+                Time,
+                ping: () => Query(new BinaryNode("iq")
                 {
-                    lastReceived = DateTime.Now;
-                }
-
-                var diff = (DateTime.Now - lastReceived.Value).TotalMilliseconds;
-
-                if (diff > SocketConfig.KeepAliveIntervalMs + 5000)
-                {
-                    End("Connection was lost", DisconnectReason.ConnectionLost);
-                    return;
-                }
-
-                if (!WS.IsConnected)
-                {
-                    lastReceived = null;
-                    Logger.Warn("keep alive called when WS not open");
-                    return;
-                }
-
-                try
-                {
-                    var res = Query(new BinaryNode("iq")
+                    attrs = new Dictionary<string, string>
                     {
-                        attrs = new Dictionary<string, string>
-                {
-                    { "id", GenerateMessageTag() },
-                    { "to", S_WHATSAPP_NET },
-                    { "type", "get" },
-                    { "xmlns", "w:p" }
-                },
-                        content = new BinaryNode[] { new BinaryNode() { tag = "ping", attrs = new Dictionary<string, string>() { } } }
-                    });
-                    await res.WaitAsync(cancellationToken)
-                      .ContinueWith(t =>
-                      {
-                          Logger.Trace($"keep alive Result :{t.Result?.ToString()}, IsCompletedSuccessfully:{t.IsCompletedSuccessfully}");
+                        { "id", GenerateMessageTag() },
+                        { "to", S_WHATSAPP_NET },
+                        { "type", "get" },
+                        { "xmlns", "w:p" }
+                    },
+                    content = new BinaryNode[] { new BinaryNode() { tag = "ping", attrs = new Dictionary<string, string>() { } } }
+                }),
+                onTimeout: ex => End(ex),
+                isOpen: () => conn.IsOpen,
+                logger: Logger);
+        }
 
-                          if (t.IsCompletedSuccessfully)
-                          {
-                              lastReceived = DateTime.Now;
-                          }
-                          else if (t.IsFaulted && !cancellationToken.IsCancellationRequested)
-                          {
-                              Logger.Error(t.Exception, "error in sending keep alive");
-                          }
-                      });
-                }
-                catch (Exception err) when (!cancellationToken.IsCancellationRequested)
+        #endregion
+
+        #region Receiving
+
+        /// <summary>Runs inline on the reader loop for every decoded frame; must never block. Returns true when the frame is fully consumed.</summary>
+        private bool OnInlineFrame(BinaryNode node)
+        {
+            // reset ping timeout
+            keepAlive?.NotifyReceived();
+
+            if (node.tag == "handshake")
+            {
+                Interlocked.Exchange(ref handshakeWaiter, null)?.TrySetResult(node);
+                return true;
+            }
+
+            // query responses complete on the reader (continuations run asynchronously), so a slow handler can never starve them
+            pendingQueries.TryComplete(node);
+            return false;
+        }
+
+        /// <summary>
+        /// Ordered dispatcher body: every handler registered for any matching pattern is awaited, in Baileys' resolution order.
+        /// A throwing handler is logged and does not prevent the other handlers or later frames from running.
+        /// </summary>
+        private async Task DispatchAsync(BinaryNode frame)
+        {
+            if (Logger.Level == LogLevel.Trace)
+            {
+                Logger.Trace(new { xml = frame }, "recv send");
+            }
+
+            var anyTriggered = false;
+            foreach (var key in GetHandlerKeys(frame))
+            {
+                if (events.TryGetValue(key, out var handler))
                 {
-                    Logger.Error(err, "error in sending keep alive");
+                    anyTriggered = true;
+                    try
+                    {
+                        await handler(frame).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        OnUnexpectedError(ex, key);
+                    }
                 }
             }
-            catch (Exception ex)
+
+            if (!anyTriggered && Logger.Level == LogLevel.Debug)
             {
-                if (!cancellationToken.IsCancellationRequested)
-                    Logger.Error(ex, "Error in keep alive handler");
+                Logger.Debug(new { unhandled = true, msgId = frame.getattr("id"), fromMe = false, frame }, "communication recv");
             }
         }
 
-        //private void StartKeepAliveRequest()
-        //{
-        //    keepAliveToken = new CancellationTokenSource();
-        //    keepAliveThread = new Thread(() => KeepAliveHandler());
-        //    keepAliveThread.Start();
-        //}
-
-        //private async void KeepAliveHandler()
-        //{
-        //    lastReceived = DateTime.Now;
-        //    var keepAliveIntervalMs = 30000;
-        //    Thread.Sleep(keepAliveIntervalMs);
-        //    while (!keepAliveToken.IsCancellationRequested)
-        //    {
-        //        var diff = DateTime.Now - lastReceived;
-        //        /*
-        //            check if it's been a suspicious amount of time since the server responded with our last seen
-        //            it could be that the network is down
-        //        */
-        //        if (diff.TotalMilliseconds > keepAliveIntervalMs + 5000)
-        //        {
-        //            End("Connection was lost", DisconnectReason.ConnectionLost);
-        //            continue;
-        //        }
-
-        //        try
-        //        {
-        //            // if its all good, send a keep alive request
-        //            var result = await Query(new BinaryNode("iq")
-        //            {
-        //                attrs = new Dictionary<string, string>()
-        //            {
-        //                {"id", GenerateMessageTag() },
-        //                {"to",S_WHATSAPP_NET },
-        //                {"type","get" },
-        //                {"xmlns" ,"w:p" }
-        //            },
-        //                content = new BinaryNode[]
-        //                {
-        //                new BinaryNode()
-        //                {
-        //                    tag = "ping"
-        //                }
-        //                }
-        //            });
-        //            lastReceived = DateTime.Now;
-        //            Thread.Sleep(keepAliveIntervalMs);
-        //        }
-        //        catch (Exception ex)
-        //        {
-        //            Logger.Error(new { trace = ex.StackTrace }, "error in sending keep alive");
-        //        }
-        //    }
-        //}
-
-        private async void OnFrameDecoded(BinaryNode frame)
+        /// <summary>Handler lookup keys in the order of Baileys socket.ts (onMessageReceived).</summary>
+        internal static IEnumerable<string> GetHandlerKeys(BinaryNode frame)
         {
-            bool anyTriggered = await Emit("frame", frame);
+            var l0 = frame.tag;
+            var l1 = frame.attrs ?? new Dictionary<string, string>();
+            var l2 = frame.content is BinaryNode[] { Length: > 0 } children ? children[0].tag : "";
 
-
-            if (frame.tag != "handshake")
+            foreach (var item in l1)
             {
-                var msgId = frame.getattr("id");
-
-
-                if (Logger.Level == LogLevel.Trace)
-                {
-                    Logger.Trace(new { xml = frame }, "recv send");
-                }
-
-                /* Check if this is a response to a message we sent */
-                anyTriggered = anyTriggered || await Emit($"{DEF_TAG_PREFIX}{msgId}", frame);
-
-
-                /* Check if this is a response to a message we are expecting */
-                var l0 = frame.tag;
-                var l1 = frame.attrs;
-
-                var l2 = "";
-                if (frame.content is BinaryNode[] children)
-                {
-                    l2 = children[0].tag;
-                }
-
-                foreach (var item in l1)
-                {
-                    anyTriggered = anyTriggered || await Emit($"{DEF_CALLBACK_PREFIX}{l0},{item.Key}:{l1[item.Key]},{l2}", frame);
-                    anyTriggered = anyTriggered || await Emit($"{DEF_CALLBACK_PREFIX}{l0},{item.Key}:{l1[item.Key]}", frame);
-                    anyTriggered = anyTriggered || await Emit($"{DEF_CALLBACK_PREFIX}{l0},{item.Key}", frame);
-                }
-                anyTriggered = anyTriggered || await Emit($"{DEF_CALLBACK_PREFIX}{l0},,{l2}", frame) || anyTriggered;
-                anyTriggered = anyTriggered || await Emit($"{DEF_CALLBACK_PREFIX}{l0}", frame) || anyTriggered;
-
-                if (!anyTriggered && Logger.Level == LogLevel.Debug)
-                {
-                    Logger.Debug(new { unhandled = true, msgId, fromMe = false, frame }, "communication recv");
-                }
+                yield return $"{DEF_CALLBACK_PREFIX}{l0},{item.Key}:{item.Value},{l2}";
+                yield return $"{DEF_CALLBACK_PREFIX}{l0},{item.Key}:{item.Value}";
+                yield return $"{DEF_CALLBACK_PREFIX}{l0},{item.Key}";
             }
+            yield return $"{DEF_CALLBACK_PREFIX}{l0},,{l2}";
+            yield return $"{DEF_CALLBACK_PREFIX}{l0}";
         }
 
         #endregion
 
         #region Frame Events
 
-        private async Task<bool> OnFrame(BinaryNode message)
+        /// <summary>Port of Baileys getErrorCodeFromStreamError.</summary>
+        internal static (string reason, int statusCode) GetErrorCodeFromStreamError(BinaryNode node)
         {
-            await Task.Yield();
-            //For a Query
-            if (message.attrs.TryGetValue("id", out var id))
+            var reasonNode = GetAllBinaryNodeChildren(node).FirstOrDefault();
+            var reason = reasonNode?.tag ?? "unknown";
+
+            int statusCode;
+            if (node.attrs != null && node.attrs.TryGetValue("code", out var code) && int.TryParse(code, out var parsed) && parsed != 0)
             {
-                if (waits.TryRemove(id, out var value))
-                {
-                    value.SetResult(message);
-                    return true;
-                }
+                statusCode = parsed;
+            }
+            else if (reason == "conflict")
+            {
+                statusCode = (int)DisconnectReason.ConnectionReplaced;
+            }
+            else
+            {
+                statusCode = (int)DisconnectReason.BadSession;
             }
 
-            //For the Handshake
-            if (message.tag == "handshake")
+            if (statusCode == (int)DisconnectReason.RestartRequired)
             {
-                if (waits.TryRemove(message.tag, out var value))
-                {
-                    value.SetResult(message);
-                    return true;
-                }
+                reason = "restart required";
             }
-
-            return false;
+            return (reason, statusCode);
         }
 
-        private async Task<bool> OnStreamError(BinaryNode node)
+        private Task<bool> OnStreamError(BinaryNode node)
         {
-            await Task.Yield();
+            var reasonNode = GetAllBinaryNodeChildren(node).FirstOrDefault();
+            var (reason, statusCode) = GetErrorCodeFromStreamError(node);
+            Logger.Error(new { reasonNode, fullErrorNode = node }, "stream errored out");
 
-            if (node.content is BinaryNode[] nodes)
-            {
-                node = nodes[0];
-            }
-            Logger.Error("stream errored out - " + node.tag);
-
-            return true;
-        }
-
-        
-        
-        private Task<bool> OnFailure(BinaryNode node)
-        {
-            var reason = node.getattr("reason") ?? "500";
-            if (reason == "401")
-            {
-                WS.Opened -= Client_Opened;
-                WS.Disconnected -= Client_Disconnected;
-                WS.MessageReceived -= Client_MessageReceived;
-                WS.ConnectFailed -= OnFailure_Connection;
-
-            }
-
-            End(new Boom("Connection Failure", new BoomData(Convert.ToInt32(reason), node.attrs)));
-
+            End(new Boom($"Stream Errored ({reason})", new BoomData(statusCode, (reasonNode ?? node).attrs)));
             return Task.FromResult(true);
         }
+
+        // stream fail, possible logout
+        private Task<bool> OnFailure(BinaryNode node)
+        {
+            var reason = int.TryParse(node.getattr("reason"), out var parsed) ? parsed : 500;
+            End(new Boom("Connection Failure", new BoomData(reason, node.attrs)));
+            return Task.FromResult(true);
+        }
+
         private Task<bool> DowngradeWebClient(BinaryNode node)
         {
-            End(new Boom("Multi-device beta not joined", new BoomData(411, node.attrs)));
+            End(new Boom("Multi-device beta not joined", new BoomData(DisconnectReason.MultideviceMismatch)));
             return Task.FromResult(true);
         }
 
@@ -435,54 +351,66 @@ namespace BaileysCSharp.Core.Socket
                 },
             };
 
-            SendNode(iq);
+            await SendNodeAsync(iq).ConfigureAwait(false);
 
             var pairDeviceNode = GetBinaryNodeChild(message, "pair-device");
             var refNodes = new Queue<BinaryNode>(GetBinaryNodeChildren(pairDeviceNode, "ref"));
-            var noiseKeyB64 = Creds.NoiseKey.Public.ToBase64();
-            var identityKeyB64 = Creds.SignedIdentityKey.Public.ToBase64();
-            var advB64 = Creds.AdvSecretKey;
 
-            var qrTimeout = 60000;
+            qrTimerToken?.Cancel();
             qrTimerToken = new CancellationTokenSource();
-            while (!qrTimerToken.IsCancellationRequested)
-            {
-                if (!WS.IsConnected)
-                    return true;
 
-                if (refNodes.TryDequeue(out var refNode))
-                {
-                    var @ref = Encoding.UTF8.GetString(refNode.ToByteArray());
-                    var qr = string.Join(",", @ref, noiseKeyB64, identityKeyB64, advB64);
-
-                    EV.Emit(EmitType.Update, new ConnectionState() { QR = qr });
-
-                    //await Console.Out.WriteLineAsync(qr);
-                    //await Console.Out.WriteLineAsync(data);
-                }
-                else
-                {
-                    End("QR refs attempts ended", DisconnectReason.TimedOut);
-                    return true;
-                }
-                try
-                {
-                    await Task.Delay(qrTimeout, qrTimerToken.Token);
-                    qrTimeout = 20000;
-                }
-                catch (TaskCanceledException)
-                {
-                    //Ignore
-                }
-            }
+            // the QR rotation takes minutes: it must not occupy the ordered dispatcher (pair-success arrives meanwhile)
+            _ = RunQrLoopAsync(refNodes, qrTimerToken.Token);
             return true;
         }
 
-        private Task<bool> OnPairSuccess(BinaryNode node)
+        private async Task RunQrLoopAsync(Queue<BinaryNode> refNodes, CancellationToken token)
+        {
+            try
+            {
+                var noiseKeyB64 = Creds.NoiseKey.Public.ToBase64();
+                var identityKeyB64 = Creds.SignedIdentityKey.Public.ToBase64();
+                var advB64 = Creds.AdvSecretKey;
+
+                var qrTimeout = 60000;
+                while (!token.IsCancellationRequested)
+                {
+                    if (!IsConnected)
+                        return;
+
+                    if (refNodes.TryDequeue(out var refNode))
+                    {
+                        var @ref = Encoding.UTF8.GetString(refNode.ToByteArray());
+                        var qr = string.Join(",", @ref, noiseKeyB64, identityKeyB64, advB64);
+
+                        EV.Emit(EmitType.Update, new ConnectionState() { QR = qr });
+                    }
+                    else
+                    {
+                        End(new Boom("QR refs attempts ended", new BoomData(DisconnectReason.TimedOut)));
+                        return;
+                    }
+
+                    await Task.Delay(TimeSpan.FromMilliseconds(qrTimeout), Time, token).ConfigureAwait(false);
+                    qrTimeout = 20000;
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // pairing finished or connection closed
+            }
+            catch (Exception ex)
+            {
+                OnUnexpectedError(ex, "qr loop");
+            }
+        }
+
+        private async Task<bool> OnPairSuccess(BinaryNode node)
         {
             Logger.Debug("pair success recv");
             try
             {
+                UpdateServerTimeOffset(node);
                 var reply = ValidateConnectionUtil.ConfigureSuccessfulPairing(Creds, node);
 
                 Logger.Info(Creds, "pairing configured successfully, expect to restart the connection...");
@@ -491,130 +419,157 @@ namespace BaileysCSharp.Core.Socket
 
                 EV.Emit(EmitType.Update, new ConnectionState() { QR = null, IsNewLogin = true });
 
-                SendNode(reply);
+                await SendNodeAsync(reply).ConfigureAwait(false);
             }
-            catch (Boom error)
+            catch (Exception error)
             {
                 Logger.Info(new { trace = error.StackTrace }, "error in pairing");
-                End(error);
+                End(error as Boom ?? new Boom(error.Message, new BoomData(DisconnectReason.BadSession)));
             }
-            return Task.FromResult(true);
-
+            return true;
         }
 
         private async Task<bool> OnSuccess(BinaryNode node)
         {
-            await UploadPreKeysToServerIfRequired();
-            await SendPassiveIq("active");
+            try
+            {
+                UpdateServerTimeOffset(node);
+                await UploadPreKeysToServerIfRequired().ConfigureAwait(false);
+                await SendPassiveIq("active").ConfigureAwait(false);
 
-            Logger.Info("opened connection to WA");
-            EV.Emit(EmitType.Update, new ConnectionState() { Connection = WAConnectionState.Open });
+                Logger.Info("opened connection to WA");
+                EV.Emit(EmitType.Update, new ConnectionState() { Connection = WAConnectionState.Open });
+            }
+            catch (Exception err)
+            {
+                Logger.Error(err, "error in opening connection");
+                End(err as Boom ?? new Boom(err.Message, new BoomData(DisconnectReason.BadSession)));
+            }
             return true;
         }
-        private async Task<bool> StreamEnd(BinaryNode node)
+
+        private void UpdateServerTimeOffset(BinaryNode node)
         {
-            await Task.Yield();
-            End(new Boom("Connection Terminated by Server", new BoomData(DisconnectReason.ConnectionLost)));
-            return true;
+            if (!double.TryParse(node.getattr("t"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var parsed) || parsed <= 0)
+            {
+                return;
+            }
+
+            ServerTimeOffsetMs = (long)(parsed * 1000) - Time.GetUtcNow().ToUnixTimeMilliseconds();
+            Logger.Debug(new { offset = ServerTimeOffsetMs }, "calculated server time offset");
+        }
+
+        private Task<bool> StreamEnd(BinaryNode node)
+        {
+            End(new Boom("Connection Terminated by Server", new BoomData(DisconnectReason.ConnectionClosed)));
+            return Task.FromResult(true);
         }
 
         #endregion
 
         #region Sending
 
-        /** send a binary node */
-        public void SendNode(BinaryNode frame)
+        private byte[] EncodeNode(BinaryNode frame)
         {
             if (Logger.Level == LogLevel.Trace)
             {
                 Logger.Trace(new { xml = frame }, "xml send");
             }
 
-            var buffer = BufferWriter.EncodeBinaryNode(frame).ToByteArray();
-            SendRawMessage(buffer);
+            return BufferWriter.EncodeBinaryNode(frame).ToByteArray();
         }
 
-        protected void SendRawMessage(byte[] bytes)
+        /// <summary>Sends a binary node and completes when the bytes were handed to the transport. Fails with Boom 428 when the connection is closed.</summary>
+        public Task SendNodeAsync(BinaryNode frame, CancellationToken ct = default)
         {
-            var toSend = noise.EncodeFrame(bytes);
-            Logger.Raw(new { bytes = Convert.ToBase64String(toSend) }, $"send {toSend.Length} bytes");
-            WS.Send(toSend);
+            byte[] buffer;
+            try
+            {
+                buffer = EncodeNode(frame);
+            }
+            catch (Exception ex)
+            {
+                return Task.FromException(ex);
+            }
+            return SendRawMessageAsync(buffer, null, ct);
         }
 
+        /// <summary>
+        /// Fire-and-forget send (acks, receipts, presence). The node is queued on the single writer so wire order equals call order;
+        /// failures (closed connection) are logged, not thrown. Use <see cref="SendNodeAsync"/> when delivery matters.
+        /// </summary>
+        public void SendNode(BinaryNode frame)
+        {
+            var buffer = EncodeNode(frame);
+            var task = SendRawMessageAsync(buffer);
+            if (!task.IsCompletedSuccessfully)
+            {
+                _ = ObserveSendAsync(task);
+            }
+        }
+
+        private async Task ObserveSendAsync(Task task)
+        {
+            try
+            {
+                await task.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug(new { ex.Message }, "failed to send node");
+            }
+        }
+
+        /// <summary>Queues bytes on the single writer (Noise encoding happens there, in order). <paramref name="afterEncode"/> runs between encoding and sending.</summary>
+        protected Task SendRawMessageAsync(byte[] bytes, Action? afterEncode = null, CancellationToken ct = default)
+        {
+            var conn = connection;
+            if (conn == null || !conn.IsOpen)
+            {
+                return Task.FromException(PendingQueries.ClosedError());
+            }
+            return conn.SendAsync(bytes, afterEncode, ct);
+        }
+
+        /// <summary>Sends an iq and awaits the response with the same id. Times out after <see cref="SocketConfig.DefaultQueryTimeoutMs"/> (Boom 408) and fails with Boom 428 if the connection closes.</summary>
         public Task<BinaryNode> Query(BinaryNode iq)
+        {
+            return QueryAsync(iq);
+        }
+
+        public Task<BinaryNode> QueryAsync(BinaryNode iq, TimeSpan? timeout = null, CancellationToken ct = default)
         {
             if (!iq.attrs.TryGetValue("id", out var id))
             {
                 iq.attrs["id"] = id = GenerateMessageTag();
             }
-            waits[id] = new TaskCompletionSource<BinaryNode>();
-            SendNode(iq);
-            return waits[iq.attrs["id"]].Task;
+
+            var effectiveTimeout = timeout ?? TimeSpan.FromMilliseconds(SocketConfig.DefaultQueryTimeoutMs);
+            return pendingQueries.QueryAsync(id, () => SendNodeAsync(iq, ct), effectiveTimeout, Time, ct);
         }
 
         public async Task<byte[]> NextMessage(byte[] bytes)
         {
-            if (!WS.IsConnected)
+            if (!IsConnected)
             {
-                throw new Exception("Connection Closed");
+                throw PendingQueries.ClosedError();
             }
-            waits["handshake"] = new TaskCompletionSource<BinaryNode>();
-            SendRawMessage(bytes);
-            var message = await waits["handshake"].Task;
-            return message.ToByteArray();
-        }
 
-        #endregion
+            var waiter = new TaskCompletionSource<BinaryNode>(TaskCreationOptions.RunContinuationsAsynchronously);
+            Interlocked.Exchange(ref handshakeWaiter, waiter)?.TrySetException(PendingQueries.ClosedError());
 
-        #region Events
+            await SendRawMessageAsync(bytes).ConfigureAwait(false);
 
-        private void Client_MessageReceived(AbstractSocketClient sender, DataFrame frame)
-        {
-            noise.DecodeFrameNew(frame.Buffer, OnFrameDecoded);
-        }
-
-        private void Client_Opened(AbstractSocketClient sender)
-        {
+            BinaryNode message;
             try
             {
-                ExecuteWithExceptionUnwrap(() =>
-                {
-                    var resources = Task.Run(async () => await ValidateConnection().ConfigureAwait(false));
-                });
-
+                message = await waiter.Task.WaitAsync(TimeSpan.FromMilliseconds(SocketConfig.ConnectTimeoutMs), Time).ConfigureAwait(false);
             }
-            catch (Exception ex)
+            catch (TimeoutException)
             {
-                Logger.Error(ex, "error in validating connection");
+                throw PendingQueries.TimeoutError();
             }
-        }
-
-
-        private void Client_Disconnected(AbstractSocketClient sender, DisconnectReason reason)
-        {
-            WS.Opened -= Client_Opened;
-            WS.Disconnected -= Client_Disconnected;
-            WS.MessageReceived -= Client_MessageReceived;
-            WS.ConnectFailed -= OnFailure_Connection;
-
-            //EV.Emit(EmitType.Update, new ConnectionState()
-            //{
-            //    Connection = WAConnectionState.Close,
-            //    LastDisconnect = new LastDisconnect()
-            //    {
-            //        Date = DateTime.Now,
-            //        Error = new Boom("Disconnected Connection", new BoomData(reason))
-            //    }
-            //});
-        }
-
-        private async Task<bool> Emit(string key, BinaryNode e)
-        {
-            if (events.TryGetValue(key, out var ev))
-            {
-                return await ev(e);
-            }
-            return false;
+            return message.ToByteArray();
         }
 
         #endregion
@@ -690,6 +645,8 @@ namespace BaileysCSharp.Core.Socket
         /** connection handshake */
         public async Task ValidateConnection()
         {
+            var conn = connection ?? throw PendingQueries.ClosedError();
+
             var helloMsg = new HandshakeMessage()
             {
                 ClientHello = new HandshakeMessage.Types.ClientHello()
@@ -702,7 +659,7 @@ namespace BaileysCSharp.Core.Socket
 
             var init = helloMsg.ToByteArray();
 
-            var result = await NextMessage(init);
+            var result = await NextMessage(init).ConfigureAwait(false);
 
             var handshake = HandshakeMessage.Parser.ParseFrom(result);
 
@@ -731,10 +688,12 @@ namespace BaileysCSharp.Core.Socket
                 Payload = payloadEnc.ToByteString()
             };
 
-            SendRawMessage(clientFinish.ToByteArray());
-            noise.FinishInit();
+            // FinishInit runs on the writer loop right after the client-finish frame was encoded (still in handshake mode) and
+            // before it is sent, so the very first server frame after our finish is already decoded with the transport keys
+            var currentNoise = noise;
+            await SendRawMessageAsync(clientFinish.ToByteArray(), currentNoise.FinishInit).ConfigureAwait(false);
 
-            StartKeepAliveRequest();
+            StartKeepAliveRequest(conn);
         }
 
         #endregion
@@ -744,35 +703,174 @@ namespace BaileysCSharp.Core.Socket
          * - simple queries (no retry mechanism, wait for connection establishment)
          * - listen to messages and emit events
          * - query phone connection
+         *
+         * Fire-and-forget compatibility wrapper around <see cref="ConnectAsync"/>; failures are reported through the close event.
          */
         public void MakeSocket()
         {
-            WS.MakeSocket();
-            WS.Opened += Client_Opened;
-            WS.Disconnected += Client_Disconnected;
-            WS.MessageReceived += Client_MessageReceived;
-            WS.ConnectFailed += OnFailure_Connection;
+            _ = ObserveConnectAsync(ConnectAsync());
+        }
+
+        private async Task ObserveConnectAsync(Task connect)
+        {
+            try
+            {
+                await connect.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                // already routed to End(); nothing else to do
+                Logger.Debug(new { ex.Message }, "connect failed");
+            }
+        }
+
+        /// <summary>
+        /// Opens the WebSocket, starts the reader/writer/dispatcher loops and runs the Noise handshake, all bounded by
+        /// <see cref="SocketConfig.ConnectTimeoutMs"/>. Completes when the transport handshake finished (login completes later with the
+        /// <c>success</c> node). Any failure ends the connection (close event) and is rethrown.
+        /// </summary>
+        public Task ConnectAsync()
+        {
+            var previous = connection;
+            if (previous != null)
+            {
+                _ = ObserveStopAsync(previous);
+            }
+
             /** ephemeral key pair used to encrypt/decrypt communication. Unique for each connection */
             EphemeralKeyPair = CryptoUtils.GenerateKeyPair();
 
             /** WA noise protocol wrapper */
-            noise = MakeNoiseHandler();
-
+            var currentNoise = MakeNoiseHandler();
+            noise = currentNoise;
 
             UniqueTagId = GenerateMdTagPrefix();
             Epoch = 1;
 
+            pendingQueries.Open();
+            Volatile.Write(ref closedFlag, 0);
+
+            var conn = new SocketConnection(
+                SocketConfig.TransportFactory(),
+                decodeFrame: frame => DecodeFrame(currentNoise, frame),
+                encodeFrame: bytes => EncodeFrame(currentNoise, bytes),
+                dispatch: DispatchAsync,
+                onFrame: OnInlineFrame,
+                onClosed: OnConnectionClosed,
+                logger: Logger);
+            connection = conn;
+            keepAlive = CreateKeepAlive(conn);
+
             BeforeConnect();
-            WS.Connect();
-            closed = false;
+            return ConnectCoreAsync(conn);
+        }
+
+        private BinaryNode DecodeFrame(NoiseHandler handler, byte[] frame)
+        {
+            var node = handler.DecodeFrameToNode(frame);
+            if (Logger.Level == LogLevel.Trace)
+            {
+                if (node.attrs.TryGetValue("id", out var id))
+                {
+                    Logger.Trace(new { msg = id }, "recv frame");
+                }
+                else
+                {
+                    Logger.Trace("recv frame");
+                }
+            }
+            return node;
+        }
+
+        private byte[] EncodeFrame(NoiseHandler handler, byte[] bytes)
+        {
+            var toSend = handler.EncodeFrame(bytes);
+            if (Logger.Level == LogLevel.Raw)
+            {
+                Logger.Raw(new { bytes = Convert.ToBase64String(toSend) }, $"send {toSend.Length} bytes");
+            }
+            return toSend;
+        }
+
+        private async Task ConnectCoreAsync(SocketConnection conn)
+        {
+            using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMilliseconds(SocketConfig.ConnectTimeoutMs), Time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeoutCts.Token, conn.Token);
+            try
+            {
+                var url = new Uri(BuildWebSocketUrl(SocketConfig.WaWebSocketUrl, Creds?.RoutingInfo));
+                var headers = new Dictionary<string, string>
+                {
+                    ["Origin"] = "https://web.whatsapp.com",
+                    ["Host"] = "web.whatsapp.com",
+                    ["Sec-WebSocket-Extensions"] = "permessage-deflate; client_max_window_bits",
+                };
+
+                await conn.ConnectAsync(url, headers, linked.Token).ConfigureAwait(false);
+                conn.Start();
+                await ValidateConnection().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                var boom = ex switch
+                {
+                    Boom b => b,
+                    OperationCanceledException when timeoutCts.IsCancellationRequested => new Boom("Connection Timed Out", new BoomData(DisconnectReason.TimedOut)),
+                    OperationCanceledException => PendingQueries.ClosedError(),
+                    _ => new Boom($"WebSocket Error ({ex.Message})", new BoomData(GetCodeFromWsError(ex))),
+                };
+                End(boom);
+                throw boom;
+            }
+        }
+
+        /// <summary>Baileys socket.ts: routing info is appended as <c>?ED=&lt;base64url&gt;</c> for wss URLs.</summary>
+        internal static string BuildWebSocketUrl(string url, byte[]? routingInfo)
+        {
+            if (routingInfo is { Length: > 0 } && url.StartsWith("wss:", StringComparison.OrdinalIgnoreCase))
+            {
+                var ed = Convert.ToBase64String(routingInfo).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+                url += (url.Contains('?') ? "&" : "?") + "ED=" + ed;
+            }
+            return url;
+        }
+
+        internal static int GetCodeFromWsError(Exception ex)
+        {
+            if (ex.Message.Contains("timed out", StringComparison.OrdinalIgnoreCase))
+            {
+                return (int)DisconnectReason.ConnectionLost;
+            }
+            // network level failures (abrupt close, reset, DNS) are a lost connection; anything else is a generic failure
+            return ex is WebSocketException or IOException or System.Net.Sockets.SocketException
+                ? (int)DisconnectReason.ConnectionLost
+                : (int)DisconnectReason.BadSession;
+        }
+
+        private void OnConnectionClosed(Exception reason)
+        {
+            End(reason is Boom boom
+                ? boom
+                : new Boom($"WebSocket Error ({reason.Message})", new BoomData(GetCodeFromWsError(reason))));
         }
 
         public void WSDisconnect()
         {
-            WS.Disconnect();
+            End(PendingQueries.ClosedError());
         }
 
-        bool closed = false;
+        private async Task ObserveStopAsync(SocketConnection conn)
+        {
+            try
+            {
+                await conn.StopAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug(new { ex.Message }, "error while stopping connection");
+            }
+        }
+
         private void BeforeConnect()
         {
             if (Creds.Me != null)
@@ -787,7 +885,7 @@ namespace BaileysCSharp.Core.Socket
 
         private NoiseHandler MakeNoiseHandler()
         {
-            return new NoiseHandler(EphemeralKeyPair, Logger);
+            return new NoiseHandler(EphemeralKeyPair, Logger, Creds?.RoutingInfo);
         }
 
         public void OnUnexpectedError(Exception error, string message)
@@ -795,28 +893,31 @@ namespace BaileysCSharp.Core.Socket
             Logger.Error(error, $"unexpected error in '{message}'");
         }
 
-        private void End(Boom error)
+        /// <summary>
+        /// Single funnel for every close cause: stops keep-alive/QR, fails all pending queries, stops the connection loops
+        /// and emits the close update. Idempotent per connection.
+        /// </summary>
+        private void End(Exception? error)
         {
-            if (closed)
+            if (Interlocked.Exchange(ref closedFlag, 1) == 1)
             {
-                Logger.Trace(new { trace = error.StackTrace }, "connection already closed");
+                Logger.Trace(new { trace = error?.StackTrace }, "connection already closed");
                 return;
             }
 
             Logger.Trace(new { trace = error?.StackTrace }, error != null ? "connection errored" : "connection closed");
-            keepAliveToken?.Cancel();
-            keepAliveTimer?.Dispose();
+            keepAliveCts?.Cancel();
             qrTimerToken?.Cancel();
 
-            //try
-            //{
-            //    Client.Disconnect();
-            //}
-            //catch (Exception)
-            //{
-            //}
+            var reason = error ?? PendingQueries.ClosedError();
+            pendingQueries.FailAll(reason);
+            Interlocked.Exchange(ref handshakeWaiter, null)?.TrySetException(reason);
 
-            closed = true;
+            var conn = connection;
+            if (conn != null)
+            {
+                _ = ObserveStopAsync(conn);
+            }
 
             EV.Emit(EmitType.Update, new ConnectionState()
             {
@@ -828,41 +929,6 @@ namespace BaileysCSharp.Core.Socket
                 }
             });
         }
-        // الداله الاصلية
-        private void End(string reason, DisconnectReason connectionLost)
-        {
-
-            Logger.Trace(new { reason = connectionLost }, reason);
-
-            keepAliveToken?.Cancel();
-            keepAliveTimer?.Dispose();
-            qrTimerToken?.Cancel();
-
-            closed = true;
-
-            Console.WriteLine($"{reason} - {connectionLost}");
-        }
-
-        // الدالة المعدل
-        //public void End(string reason, DisconnectReason connectionLost)
-        //{
-        //    try
-        //    {
-        //        WS.Disconnect();
-        //    }
-        //    catch (Exception e) 
-        //    {
-        //        Logger.Trace(new { error = e }, reason);
-
-        //    }
-        //    Logger.Trace(new { reason = connectionLost }, reason);
-
-        //    keepAliveToken?.Cancel();
-        //    qrTimerToken?.Cancel();
-
-
-        //    Console.WriteLine($"{reason} - {connectionLost}");
-        //}
 
         public void NewAuth()
         {

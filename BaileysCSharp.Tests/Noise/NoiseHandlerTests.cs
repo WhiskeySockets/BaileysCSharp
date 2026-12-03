@@ -42,7 +42,7 @@ namespace BaileysCSharp.Tests.Noise
 
         private static List<BinaryNode> Collect(ConcurrentQueue<BinaryNode> queue, int expected)
         {
-            // DecodeFrame hands frames to the callback through Task.Run, so wait for delivery.
+            // DecodeFrame delivers inline; the wait is only a safety net.
             Assert.That(SpinWait.SpinUntil(() => queue.Count >= expected, TimeSpan.FromSeconds(10)), Is.True,
                 $"expected {expected} frames, got {queue.Count}");
             return queue.ToList();
@@ -124,9 +124,9 @@ namespace BaileysCSharp.Tests.Noise
 
             var frames = Collect(queue, 2).Select(f => (byte[])f.content!).ToList();
             Assert.That(frames, Has.Count.EqualTo(2));
-            // delivery goes through Task.Run, so order is not part of the contract
-            Assert.That(frames, Is.EquivalentTo(new[] { p1, p2 }).Using<byte[]>((x, y) => x.SequenceEqual(y)));
-            Assert.That(handler.InBytes, Is.Empty);
+            // frames are delivered inline and strictly in order
+            Assert.That(frames, Is.EqualTo(new[] { p1, p2 }).Using<byte[]>((x, y) => x.SequenceEqual(y)));
+            Assert.That(handler.BufferedBytes, Is.Zero);
         }
 
         [Test]
@@ -139,7 +139,7 @@ namespace BaileysCSharp.Tests.Noise
 
             handler.DecodeFrame(frame[..5], queue.Enqueue);
             Assert.That(queue, Is.Empty);
-            Assert.That(handler.InBytes, Has.Length.EqualTo(5));
+            Assert.That(handler.BufferedBytes, Is.EqualTo(5));
 
             handler.DecodeFrame(frame[5..], queue.Enqueue);
             Assert.That(Collect(queue, 1)[0].content, Is.EqualTo(payload));
@@ -179,7 +179,7 @@ namespace BaileysCSharp.Tests.Noise
             var frames = Collect(queue, 1);
             Assert.That(frames, Has.Count.EqualTo(1));
             Assert.That(frames[0].content, Is.EqualTo(payload));
-            Assert.That(handler.InBytes, Is.Empty);
+            Assert.That(handler.BufferedBytes, Is.Zero);
         }
 
         [Test]

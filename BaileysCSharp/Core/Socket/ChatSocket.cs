@@ -39,27 +39,35 @@ namespace BaileysCSharp.Core.Socket
 
         private async void Connection_Update(object? sender, ConnectionState e)
         {
-            var arg = e;
-            if (arg.Connection == WAConnectionState.Open)
+            // .NET event handlers cannot return a Task: this is the only async void left in the connection path, so it must never throw
+            try
             {
-                if (SocketConfig.FireInitQueries)
+                var arg = e;
+                if (arg.Connection == WAConnectionState.Open)
                 {
-                    await ExecuteInitQueries();
+                    if (SocketConfig.FireInitQueries)
+                    {
+                        await ExecuteInitQueries();
+                    }
+
+                    SendPresenceUpdate(SocketConfig.MarkOnlineOnConnect ? WAPresence.Available : WAPresence.Unavailable);
+
                 }
-
-                SendPresenceUpdate(SocketConfig.MarkOnlineOnConnect ? WAPresence.Available : WAPresence.Unavailable);
-
+                if (arg.ReceivedPendingNotifications)
+                {
+                    // if we don't have the app state key
+                    // we keep buffering events until we finally have
+                    // the key and can sync the messages
+                    if (Creds?.MyAppStateKeyId == null && !SocketConfig.Mobile)
+                    {
+                        EV.Buffer();
+                        NeedToFlushWithAppStateSync = true;
+                    }
+                }
             }
-            if (arg.ReceivedPendingNotifications)
+            catch (Exception ex)
             {
-                // if we don't have the app state key
-                // we keep buffering events until we finally have
-                // the key and can sync the messages
-                if (Creds?.MyAppStateKeyId == null && !SocketConfig.Mobile)
-                {
-                    EV.Buffer();
-                    NeedToFlushWithAppStateSync = true;
-                }
+                OnUnexpectedError(ex, "connection update");
             }
         }
 
@@ -68,7 +76,6 @@ namespace BaileysCSharp.Core.Socket
 
         protected virtual async Task<bool> HandleDirtyUpdate(BinaryNode node)
         {
-            await Task.Yield();
             var attrs = GetBinaryNodeChild(node, "dirty");
             var type = attrs?.getattr("type");
             switch (type)
@@ -410,37 +417,37 @@ namespace BaileysCSharp.Core.Socket
             var result = await Query(node);
         }
 
-        public async void UpdateLastSeenPrivacy(WAPrivacyValue value)
+        public async Task UpdateLastSeenPrivacy(WAPrivacyValue value)
         {
             await PrivacyQuery("last", value.ToString());
         }
 
-        public async void UpdateOnlinePrivacy(WAPrivacyOnlineValue value)
+        public async Task UpdateOnlinePrivacy(WAPrivacyOnlineValue value)
         {
             await PrivacyQuery("online", value.ToString());
         }
 
-        public async void UpdateProfilePicturePrivacy(WAPrivacyValue value)
+        public async Task UpdateProfilePicturePrivacy(WAPrivacyValue value)
         {
             await PrivacyQuery("profile", value.ToString());
         }
 
-        public async void UpdateStatusPrivacy(WAPrivacyValue value)
+        public async Task UpdateStatusPrivacy(WAPrivacyValue value)
         {
             await PrivacyQuery("status", value.ToString());
         }
 
-        public async void UpdateReadReceiptsPrivacy(WAReadReceiptsValue value)
+        public async Task UpdateReadReceiptsPrivacy(WAReadReceiptsValue value)
         {
             await PrivacyQuery("readreceipts", value.ToString());
         }
 
-        public async void UpdateGroupsAddPrivacy(WAPrivacyValue value)
+        public async Task UpdateGroupsAddPrivacy(WAPrivacyValue value)
         {
             await PrivacyQuery("groupadd", value.ToString());
         }
 
-        public async void UpdateDefaultDisappearingMode(ulong duration)
+        public async Task UpdateDefaultDisappearingMode(ulong duration)
         {
             await Query(new BinaryNode()
             {
@@ -765,9 +772,8 @@ namespace BaileysCSharp.Core.Socket
             SendNode(node);
         }
 
-        private async Task<bool> HandlePresenceUpdate(BinaryNode node)
+        private Task<bool> HandlePresenceUpdate(BinaryNode node)
         {
-            await Task.Yield();
             PresenceData presence = null;
             var jid = node.getattr("from");
             var participant = node.getattr("participant") ?? jid;
@@ -775,7 +781,7 @@ namespace BaileysCSharp.Core.Socket
 
             if (SocketConfig.ShouldIgnoreJid(jid))
             {
-                return false;
+                return Task.FromResult(false);
             }
 
             if (tag == "presence")
@@ -816,7 +822,7 @@ namespace BaileysCSharp.Core.Socket
                     }
                 });
             }
-            return true;
+            return Task.FromResult(true);
         }
 
 

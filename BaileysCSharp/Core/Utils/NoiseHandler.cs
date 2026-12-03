@@ -18,14 +18,38 @@ namespace BaileysCSharp.Core.Utils
 
         public event EventHandler<BinaryNode> OnFrame;
 
-        public NoiseHandler(KeyPair ephemeralKeyPair, DefaultLogger logger)
+        public NoiseHandler(KeyPair ephemeralKeyPair, DefaultLogger logger, byte[]? routingInfo = null)
         {
+            introHeader = BuildIntroHeader(routingInfo);
             EphemeralKeyPair = ephemeralKeyPair;
             Logger = logger;
             Initialize();
         }
 
-        public byte[] InBytes = new byte[0];
+        // Baileys noise-handler.ts: when routing info is known the first frame is prefixed with
+        // "ED" 0x00 0x01 <len24> <routingInfo> followed by the usual WA noise header
+        private readonly byte[] introHeader;
+        private readonly Socket.Client.FrameDecoder legacyDecoder = new();
+
+        internal static byte[] BuildIntroHeader(byte[]? routingInfo)
+        {
+            if (routingInfo == null || routingInfo.Length == 0)
+            {
+                return Constants.NOISE_WA_HEADER;
+            }
+
+            var header = new byte[7 + routingInfo.Length + Constants.NOISE_WA_HEADER.Length];
+            header[0] = (byte)'E';
+            header[1] = (byte)'D';
+            header[2] = 0;
+            header[3] = 1;
+            NoiseFrame.WriteLength(routingInfo.Length, header.AsSpan(4));
+            routingInfo.CopyTo(header, 7);
+            Constants.NOISE_WA_HEADER.CopyTo(header, 7 + routingInfo.Length);
+            return header;
+        }
+
+        internal int BufferedBytes => legacyDecoder.Buffered;
         public bool IsFinished { get; set; }
         public byte[] Hash { get; set; }
         public byte[] EncKey { get; set; }
@@ -130,11 +154,11 @@ namespace BaileysCSharp.Core.Utils
                 data = Encrypt(data);
             }
 
-            var introSize = SetIntro ? 0 : Constants.NOISE_WA_HEADER.Length;
+            var introSize = SetIntro ? 0 : introHeader.Length;
             byte[] buffer = new byte[introSize + 3 + data.Length];
             if (!SetIntro)
             {
-                Constants.NOISE_WA_HEADER.CopyTo(buffer, 0);
+                introHeader.CopyTo(buffer, 0);
                 SetIntro = true;
             }
 
@@ -184,29 +208,39 @@ namespace BaileysCSharp.Core.Utils
             return iv;
         }
 
+        /// <summary>
+        /// Turns one raw frame payload (length prefix already removed) into a node. Before the handshake finished this is a
+        /// synthetic "handshake" node carrying the raw bytes; afterwards the frame is decrypted and decoded.
+        /// Throws when decryption or decoding fails: the caller must end the connection (Baileys: decodeFrame throws -> ws error -> end).
+        /// Must be called strictly sequentially (the read counter is order dependent).
+        /// </summary>
+        public BinaryNode DecodeFrameToNode(byte[] frame)
+        {
+            if (!IsFinished)
+            {
+                return new BinaryNode()
+                {
+                    tag = "handshake",
+                    attrs = new Dictionary<string, string>(),
+                    content = frame,
+                };
+            }
+
+            var decrypted = Decrypt(frame);
+            return BufferReader.DecodeDecompressedBinaryNode(decrypted);
+        }
+
+        /// <summary>Legacy: decodes one frame and invokes <paramref name="action"/> inline; authentication failures are swallowed (the frame is dropped).</summary>
         public void DecodeFrameNew(byte[] newData, Action<BinaryNode> action)
         {
-
-            var frame = newData.ToArray();
-
-            var message = new BinaryNode()
+            BinaryNode message;
+            try
             {
-                tag = "handshake",
-                attrs = new Dictionary<string, string>(),
-                content = frame,
-            };
-
-            if (IsFinished)
+                message = DecodeFrameToNode(newData.ToArray());
+            }
+            catch (AuthenticationTagMismatchException)
             {
-                try
-                {
-                    var decrypted = Decrypt(message.ToByteArray());
-                    message = BufferReader.DecodeDecompressedBinaryNode(decrypted);
-                }
-                catch (AuthenticationTagMismatchException ex)
-                {
-                    return;
-                }
+                return;
             }
 
             if (message.attrs.TryGetValue("id", out var id))
@@ -221,65 +255,29 @@ namespace BaileysCSharp.Core.Utils
             action(message);
         }
 
+        /// <summary>
+        /// Legacy chunked decoder: accumulates arbitrary chunks, then decodes and hands every complete frame to
+        /// <paramref name="action"/> synchronously and in order (no per-frame Task.Run). Production code uses the connection reader loop instead.
+        /// </summary>
         public void DecodeFrame(byte[] newData, Action<BinaryNode> action)
         {
-            // the binary protocol uses its own framing mechanism
-            // on top of the WS frames
-            // so we get this data and separate out the frames
-            Func<int> getBytesSize = () =>
+            legacyDecoder.Append(newData);
+            Logger.Trace($"recv {newData.Length} bytes, total buffered {legacyDecoder.Buffered} bytes");
+
+            while (legacyDecoder.TryReadFrame(out var frame))
             {
-                if (InBytes.Length >= 3)
+                BinaryNode message;
+                try
                 {
-                    return NoiseFrame.ReadLength(InBytes);
+                    message = DecodeFrameToNode(frame);
                 }
-                return 0;
-            };
-
-            InBytes = InBytes.Concat(newData).ToArray();
-
-            Logger.Trace($"recv {newData.Length} bytes, total recv {InBytes.Length} bytes");
-
-
-            var size = getBytesSize();
-            while (size > 0 && InBytes.Length >= size + 3)
-            {
-                var frame = InBytes.Skip(3).Take(size).ToArray();
-                InBytes = InBytes.Skip(3 + size).ToArray();
-
-                var message = new BinaryNode()
+                catch (AuthenticationTagMismatchException)
                 {
-                    tag = "handshake",
-                    attrs = new Dictionary<string, string>(),
-                    content = frame,
-                };
-
-                if (IsFinished)
-                {
-                    try
-                    {
-                        var decrypted = Decrypt(message.ToByteArray());
-                        message = BufferReader.DecodeDecompressedBinaryNode(decrypted);
-                    }
-                    catch (AuthenticationTagMismatchException ex)
-                    {
-                        InBytes = [];
-                    }
+                    // frame dropped (legacy behaviour)
+                    continue;
                 }
 
-                if (message.attrs.TryGetValue("id", out var id))
-                {
-                    Logger.Trace(new { msg = id }, "recv frame");
-                }
-                else
-                {
-                    Logger.Trace("recv frame");
-                }
-
-                Task.Run(() =>
-                {
-                    action(message);
-                });
-                size = getBytesSize();
+                action(message);
             }
         }
 

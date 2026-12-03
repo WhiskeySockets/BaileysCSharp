@@ -26,11 +26,12 @@ namespace BaileysCSharp.Core.Socket
         {
             events.Clear();
             base.Dispose();
+            nodeMutex.Dispose();
             EV.Connection.Update -= Connection_Update;
         }
         //public bool SendActiveReceipts;
         public long MaxMsgRetryCount { get; set; } = 5;
-        private static Mutex mut = new Mutex();
+        private readonly ProcessingMutex nodeMutex = new ProcessingMutex();
 
         protected MessagesReceiveSocket([NotNull] SocketConfig config) : base(config)
         {
@@ -56,20 +57,25 @@ namespace BaileysCSharp.Core.Socket
 
         public async Task<bool> ProcessNodeWithBuffer(BinaryNode node, string identifier, Func<BinaryNode, Task> action)
         {
-            EV.Buffer();
-            mut.WaitOne();
-            try
+            // Baileys processNodeWithBuffer: buffer, run, flush (also on error), strictly one node at a time
+            return await nodeMutex.RunAsync(async () =>
             {
-                await action(node);
-            }
-            catch (Exception ex)
-            {
-                OnUnexpectedError(ex, identifier);
-            }
-            EV.Flush();
-            mut.ReleaseMutex();
+                EV.Buffer();
+                try
+                {
+                    await action(node).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    OnUnexpectedError(ex, identifier);
+                }
+                finally
+                {
+                    EV.Flush();
+                }
 
-            return true;
+                return true;
+            }).ConfigureAwait(false);
         }
 
         private async Task<bool> OnHandleAck(BinaryNode node)
@@ -124,7 +130,7 @@ namespace BaileysCSharp.Core.Socket
                 return;
             }
 
-            await processingMutex.Mutex(async () =>
+            await processingMutex.RunAsync(remoteJid, async () =>
             {
                 var msg = await ProcessNotification(node);
                 if (msg != null)
@@ -462,7 +468,8 @@ namespace BaileysCSharp.Core.Socket
                 }
             }
 
-            await processingMutex.Mutex(() =>
+            Func<Task>? resend = null;
+            await processingMutex.RunAsync(remoteJid, () =>
             {
                 //Send Ack
                 SendMessageAck(node);
@@ -521,15 +528,9 @@ namespace BaileysCSharp.Core.Socket
                     {
                         if (key.FromMe)
                         {
-                            try
-                            {
-                                Logger.Debug(new { node.attrs, key }, "recv retry request");
-                                SendMessageAgain(key, ids, retryNode);
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.Error(new { node.attrs, key, ex.Message, stack = ex.StackTrace }, "error in sending message again");
-                            }
+                            Logger.Debug(new { node.attrs, key }, "recv retry request");
+                            // re-sending involves network round trips: run it after the per-JID lock is released
+                            resend = () => SendMessageAgain(key, ids, retryNode);
                         }
                         else
                         {
@@ -541,7 +542,21 @@ namespace BaileysCSharp.Core.Socket
                         Logger.Info(new { node.attrs, key }, "will not send message again, as sent too many times");
                     }
                 }
+
+                return Task.CompletedTask;
             });
+
+            if (resend != null)
+            {
+                try
+                {
+                    await resend().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Error(new { node.attrs, key, ex.Message, stack = ex.StackTrace }, "error in sending message again");
+                }
+            }
         }
 
         private WebMessageInfo.Types.Status GetStatusFromReceiptType(string? type)
@@ -563,7 +578,7 @@ namespace BaileysCSharp.Core.Socket
             return WebMessageInfo.Types.Status.DeliveryAck;
         }
 
-        private async void SendMessageAgain(MessageKey key, List<string> ids, BinaryNode? retryNode)
+        private async Task SendMessageAgain(MessageKey key, List<string> ids, BinaryNode? retryNode)
         {
             var msgs = ids.Select(x => Store.GetMessage(x)).ToArray();
 
@@ -678,7 +693,7 @@ namespace BaileysCSharp.Core.Socket
                 }
             }
 
-            await processingMutex.Mutex(async () =>
+            await processingMutex.RunAsync(node.getattr("from") ?? "", async () =>
             {
                 msg.Decrypt();
 

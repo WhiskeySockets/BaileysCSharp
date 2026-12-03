@@ -33,6 +33,12 @@ namespace BaileysCSharp.Core.Types
             FireInitQueries = true;
         }
 
+        /// <summary>WhatsApp Web socket endpoint (Baileys <c>waWebSocketUrl</c>).</summary>
+        public string WaWebSocketUrl { get; set; } = "wss://web.whatsapp.com/ws/chat";
+        /// <summary>Clock used by the keep-alive, query timeouts and connect timeouts (replaceable in tests).</summary>
+        internal TimeProvider TimeProvider { get; set; } = TimeProvider.System;
+        /// <summary>Transport factory (replaceable in tests).</summary>
+        internal Func<Socket.Client.IWebSocketTransport> TransportFactory { get; set; } = () => new Socket.Client.ClientWebSocketTransport();
         public int ConnectTimeoutMs { get; set; }
         public int KeepAliveIntervalMs { get; set; }
         public int DefaultQueryTimeoutMs { get; set; }
