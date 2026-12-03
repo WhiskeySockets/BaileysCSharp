@@ -1,7 +1,7 @@
 using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Exceptions;
-using BaileysCSharp.Core.Models.SenderKeys;
+using BaileysCSharp.Core.Signal.Group;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Types.Media;

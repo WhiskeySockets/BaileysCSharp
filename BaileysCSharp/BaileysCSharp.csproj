@@ -8,6 +8,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="BaileysCSharp.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Remove="Proto\WAProto.3.proto" />
     <None Remove="Proto\WhisperTextProtocol.proto" />
     <None Remove="Resources\mimeTypes.json" />

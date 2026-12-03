@@ -1,4 +1,4 @@
-using BaileysCSharp.Core.Models;
+﻿using BaileysCSharp.Core.Signal.LibSignal;
 using Newtonsoft.Json;
 using Proto;
 using System.Diagnostics;
@@ -6,13 +6,11 @@ using System.Security.Cryptography;
 using System.Text;
 using Textsecure;
 using BaileysCSharp.Core.Auth;
-using BaileysCSharp.Core.Models.Sessions;
 using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Utils;
 using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
-using BaileysCSharp.LibSignal;
 
 namespace BaileysCSharp.Tests
 {
@@ -30,6 +28,30 @@ namespace BaileysCSharp.Tests
         }
 
 
+        /// <summary>
+        /// The fixture creds are in Baileys-JS shape (signedPreKey = { keyPair: {...}, signature, keyId }) while
+        /// AuthenticationCreds models a flat SignedPreKey. Convert so the signal code gets a usable key pair.
+        /// </summary>
+        private static AuthenticationCreds LoadFixtureCreds(string credsFile)
+        {
+            var json = File.ReadAllText(credsFile);
+            var creds = AuthenticationCreds.Deserialize(json)!;
+            if (creds.SignedPreKey?.Private == null)
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(json.TrimStart('﻿'));
+                var model = System.Text.Json.JsonSerializer.Deserialize<SignedPreKeyModel>(
+                    doc.RootElement.GetProperty("signedPreKey").GetRawText(), BaileysCSharp.Core.Utils.Json.JsonHelper.BufferOptions)!;
+                creds.SignedPreKey = new SignedPreKey
+                {
+                    KeyId = (uint)model.KeyId,
+                    Private = model.KeyPair.Private,
+                    Public = model.KeyPair.Public,
+                    Signature = model.Signature
+                };
+            }
+            return creds;
+        }
+
         [Test]
         public static void TestDecodeWhisperMessage()
         {
@@ -41,7 +63,7 @@ namespace BaileysCSharp.Tests
             AuthenticationCreds? authentication = null;
             if (File.Exists(credsFile))
             {
-                authentication = AuthenticationCreds.Deserialize(File.ReadAllText(credsFile));
+                authentication = LoadFixtureCreds(credsFile);
             }
             authentication = authentication ?? AuthenticationUtils.InitAuthCreds();
             SignalKeyStore keys = new FileKeyStore(config.CacheRoot);
@@ -59,17 +81,12 @@ namespace BaileysCSharp.Tests
             }
 
 
-            SessionBuilder.SendKeyPair = new KeyPair()
-            {
-                Public = Convert.FromBase64String("BWsNAT3phMcvy/RWV6a7YLpQ3ItR5K4Gxk+IBoAN7oc7"),
-                Private = Convert.FromBase64String("0DZTxh4maIVzBjqAxLVD2Mu4Oztn/txWtDbcXVVRmlA=")
-            };
-
-            SessionCipher.EphemeralKeyPair = new KeyPair()
+            // Incoming pre-key message: the only fresh key generated is the first ratchet key.
+            storage.KeySource = new ScriptedKeySource().WithKeyPair(new KeyPair()
             {
                 Private = Convert.FromBase64String("YMo0xElvzL4B8sUM4wysBbiVy3CcDRPvRtB2470+Amc="),
                 Public = Convert.FromBase64String("Bai5PQJsxdIDXWRLAIm8FFe4EPp8jOInm/ElXUhKSRYf")
-            };
+            });
 
             var data = Convert.FromBase64String("MwgHEiEF51qjnXcsRw0BrXzGAYZ8VCpxFV+1Szg483wTzJVoWlAaIQWBMy0fikSwDpotqPycui0iPIt0yeJAScZlVKprz+uORSJSMwohBW5Ysg2vPDJVNeNjB3jbtnDAjZCnHatgNnPGsa2XOoIWEAAYACIg63vX5iFT/NLxuC/qdyDWp/KjS8zbemqvTogJoWbzn/EFuDqf2goX2Sjz3pTzBDAB");
             var cipher = new SessionCipher(storage, new ProtocolAddress("27665245067@whatsapp.net"));
@@ -79,13 +96,7 @@ namespace BaileysCSharp.Tests
             var record = cipher.GetRecord();
             var session = record.GetSession(preKeyProto.BaseKey.ToBase64());
 
-            if (session.Chains["BW5Ysg2vPDJVNeNjB3jbtnDAjZCnHatgNnPGsa2XOoIW"].ChainKey.Key.ToBase64() == "Ta+oOkXWh4uB53EkiuOy2VTgG9M5k6sDVVnKhOAzRtA=")
-            {
-
-            }
-
-            SessionBuilder.SendKeyPair = null;
-            SessionCipher.EphemeralKeyPair = null;
+            Assert.That(session.Chains["BW5Ysg2vPDJVNeNjB3jbtnDAjZCnHatgNnPGsa2XOoIW"].ChainKey.Key.ToBase64(), Is.EqualTo("Ta+oOkXWh4uB53EkiuOy2VTgG9M5k6sDVVnKhOAzRtA="));
         }
 
 
@@ -207,8 +218,8 @@ Outgoing: 27797798179.17 done";
 
 
             var sessionBuilder = new SessionBuilder(storage, new ProtocolAddress("27797798179.17@whatsapp.net"));
-            SessionBuilder.OutKeyPair = baseKey;
-            SessionBuilder.SendKeyPair = outKey;
+            // InitOutGoing asks for the base key first, then the first ratchet key.
+            storage.KeySource = new ScriptedKeySource().WithKeyPair(baseKey).WithKeyPair(outKey);
             var session = sessionBuilder.InitOutGoing(inputsess);
             //Should Match
 
@@ -221,8 +232,6 @@ Outgoing: 27797798179.17 done";
             {
                 Assert.Fail();
             }
-            SessionBuilder.OutKeyPair = null;
-            SessionBuilder.SendKeyPair = null;
         }
 
         [Test]
@@ -413,7 +422,7 @@ Outgoing: 27797798179.17 done";
             var deviceMsg = "BgEI/f7nsAIQoP+3rQYYKCAAKACrRV5Gg5U97GP9ty08k+6gNVYvFnSceP9fsqNiYoGMbLy6K/AKoi08AC8i2wd0pHCLQ6zZSn/PJ6oTDx7DvLBi";
             var deviceSignature = "zqAkA3s+PMr9YV+nKGT8gOojEH4P/Cp0VruJwBJlrH2JJ/nrSmqQ7zhSt1q0qcBvDMqXVItiSyDT3eKBelzkhQ==";
 
-            var newSig = Curve.Sign(Convert.FromBase64String(@private), Convert.FromBase64String(deviceMsg));
+            var newSig = Curve.CalculateSignature(Convert.FromBase64String(@private), Convert.FromBase64String(deviceMsg));
             var base64 = Convert.ToBase64String(newSig);
 
             var reply = "APgIHg76AAMEFAj/hTCIKJVv+AH4AvwQcGFpci1kZXZpY2Utc2lnbvgB+AT8D2RldmljZS1pZGVudGl0efwJa2V5LWluZGV4/wFB/JgKEgj9/uewAhD4h7itBhgpIAAoABpApzrqAU8tQpwaIFVQeg5azu2ZEbAtsNiJlJzEi7MDq1A61gTkVWy6MRrKbiiw6JCG1F0t/PP6BI6kM8hqzQD5BSJAtHkqkFvLxlN78cHNCqZ8UYHC9ZS4xol5fyU5srBbmaPxHULG/MDtyRueqZYel6VN1uCf19HZvkYER2TUlPxUgw==";
@@ -571,7 +580,15 @@ Outgoing: 27797798179.17 done";
             };
             var storage = new SignalStorage(config.Auth);
 
-            var repository = new SignalRepository(config.Auth);
+            // The group sender key (id, chain seed, signing key) is injected so the expected ciphertext is fixed.
+            var repository = new SignalRepository(config.Auth, new ScriptedKeySource()
+                .WithSenderKeyId(1228456509)
+                .WithSenderKey(Convert.FromBase64String("mOsB3jVwAzTOjq08DpXJpWM4La6IvqyLSTpzSeZQjGo="))
+                .WithKeyPair(new KeyPair()
+                {
+                    Public = Convert.FromBase64String("BetS2PNKwvg7xDFgSg62k0kZFsq3QGb9Fx60+ikazut6"),
+                    Private = Convert.FromBase64String("UA/qH1oY2WOmrLN13nfvXvzpybe4FByP5znZ1AQeM2M=")
+                }));
 
             var groupId = "120363264521029662@g.us";
             var meId = "27665245067:91@s.whatsapp.net";

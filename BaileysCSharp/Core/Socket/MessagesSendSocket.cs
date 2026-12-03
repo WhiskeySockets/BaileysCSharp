@@ -1,7 +1,7 @@
 ﻿using Proto;
 using System.Diagnostics.CodeAnalysis;
 using BaileysCSharp.Core.Auth;
-using BaileysCSharp.Core.Models.SenderKeys;
+using BaileysCSharp.Core.Signal.Group;
 using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Media;
@@ -19,7 +19,7 @@ using static BaileysCSharp.Core.Utils.ValidateConnectionUtil;
 using static BaileysCSharp.Core.Utils.SignalUtils;
 using System.Collections.Generic;
 using Google.Protobuf;
-using BaileysCSharp.LibSignal;
+using BaileysCSharp.Core.Signal.LibSignal;
 using Org.BouncyCastle.Asn1.X509;
 
 namespace BaileysCSharp.Core.Socket
@@ -41,9 +41,9 @@ namespace BaileysCSharp.Core.Socket
         {
         }
 
-        private async Task<List<JidWidhDevice>> GetUSyncDevices(string[] jids, bool useCache, bool ignoreZeroDevices)
+        private async Task<List<JidWithDevice>> GetUSyncDevices(string[] jids, bool useCache, bool ignoreZeroDevices)
         {
-            var deviceResults = new List<JidWidhDevice>();
+            var deviceResults = new List<JidWithDevice>();
             if (!useCache)
             {
                 Logger.Debug("not using cache for devices");
@@ -55,7 +55,7 @@ namespace BaileysCSharp.Core.Socket
                 var user = JidDecode(jid).User;
                 var normalJid = JidNormalizedUser(jid);
 
-                var devices = userDevicesCache.Get<JidWidhDevice[]>(user);
+                var devices = userDevicesCache.Get<JidWithDevice[]>(user);
                 if (devices != null && devices.Length > 0 && useCache)
                 {
                     deviceResults.AddRange(devices);
@@ -121,11 +121,11 @@ namespace BaileysCSharp.Core.Socket
 
             var result = await Query(iq);
             var extracted = ExtractDeviceJids(result, Creds.Me.ID, ignoreZeroDevices);
-            Dictionary<string, List<JidWidhDevice>> deviceMap = new Dictionary<string, List<JidWidhDevice>>();
+            Dictionary<string, List<JidWithDevice>> deviceMap = new Dictionary<string, List<JidWithDevice>>();
 
             foreach (var item in extracted)
             {
-                deviceMap[item.User] = deviceMap.ContainsKey(item.User) == true ? deviceMap[item.User] : new List<JidWidhDevice>();
+                deviceMap[item.User] = deviceMap.ContainsKey(item.User) == true ? deviceMap[item.User] : new List<JidWithDevice>();
 
                 deviceMap[item.User].Add(item);
                 deviceResults.Add(item);
@@ -303,7 +303,7 @@ namespace BaileysCSharp.Core.Socket
             var participants = new List<BinaryNode>();
             var destinationJid = (!isStatus) ? JidEncode(user, isLid ? "lid" : isGroup ? "g.us" : isNewsletter ? "newsletter" : "s.whatsapp.net") : statusId;
             var binaryNodeContent = new List<BinaryNode>();
-            var devices = new List<JidWidhDevice>();
+            var devices = new List<JidWithDevice>();
 
             var meMsg = new Message()
             {
@@ -326,7 +326,7 @@ namespace BaileysCSharp.Core.Socket
                 }
 
                 var participantJidDecoded = JidDecode(options.Participant.Jid);
-                devices.Add(new JidWidhDevice()
+                devices.Add(new JidWithDevice()
                 {
                     Device = participantJidDecoded.Device,
                     User = participantJidDecoded.User,
@@ -447,11 +447,11 @@ namespace BaileysCSharp.Core.Socket
                     //    Count = 0,
                     //    Jid = jid
                     //};
-                    devices.Add(new JidWidhDevice() { User = user });
+                    devices.Add(new JidWithDevice() { User = user });
                     // do not send message to self if the device is 0 (mobile)
                     if (meDevice != null && meDevice != 0)
                     {
-                        devices.Add(new JidWidhDevice() { User = meUser });
+                        devices.Add(new JidWithDevice() { User = meUser });
                     }
                     var additionalDevices = await GetUSyncDevices([meId, jid], options.UseUserDevicesCache ?? false, true);
                     devices.AddRange(additionalDevices);

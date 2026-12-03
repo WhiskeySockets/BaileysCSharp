@@ -3,8 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Models.Sessions;
-using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Signal.LibSignal;
 using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.WABinary;
 using static BaileysCSharp.Core.Utils.GenericUtils;
@@ -49,13 +48,13 @@ namespace BaileysCSharp.Core.Utils
 
         }
 
-        public static JidWidhDevice[] ExtractDeviceJids(BinaryNode result, string myJid, bool excludeZeroDevices)
+        public static JidWithDevice[] ExtractDeviceJids(BinaryNode result, string myJid, bool excludeZeroDevices)
         {
             var me = JidDecode(myJid);
             var myUser = me.User;
             var myDevice = me.Device;
 
-            var extracted = new List<JidWidhDevice>();
+            var extracted = new List<JidWithDevice>();
 
             if (result.content is BinaryNode[] resultNodes)
             {
@@ -83,7 +82,7 @@ namespace BaileysCSharp.Core.Utils
                                         (myUser != user || myDevice != device) && // either different user or if me user, not this device
                                         (device == 0 || !string.IsNullOrEmpty(deviceNode.getattr("key-index")))) // ensure that "key-index" is specified for "non-zero" devices, produces a bad req otherwise
                                     {
-                                        extracted.Add(new JidWidhDevice() { User = user, Device = device });
+                                        extracted.Add(new JidWithDevice() { User = user, Device = device });
                                     }
                                 }
                             }

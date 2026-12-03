@@ -10,14 +10,13 @@ using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Types;
-using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Signal.LibSignal;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
 using Google.Protobuf;
 using static BaileysCSharp.Core.Utils.GenericUtils;
 using static BaileysCSharp.Core.Utils.CryptoUtils;
-using BaileysCSharp.LibSignal;
 using static Org.BouncyCastle.Math.EC.ECCurve;
 
 namespace BaileysCSharp.Core.Utils
@@ -198,7 +197,7 @@ namespace BaileysCSharp.Core.Utils
             var accountMsg = new byte[] { 6, 0 }
             .Concat(account.Details.ToByteArray())
             .Concat(signedIdentityKey.Public).ToArray();
-            if (!CryptoUtils.Verify(account.AccountSignatureKey.ToByteArray(), accountMsg, account.AccountSignature.ToByteArray()))
+            if (!Curve.VerifySignature(account.AccountSignatureKey.ToByteArray(), accountMsg, account.AccountSignature.ToByteArray()))
             {
                 End("Failed to verify account Signature", DisconnectReason.BadSession);
             }
@@ -208,7 +207,7 @@ namespace BaileysCSharp.Core.Utils
             .Concat(account.Details.ToByteArray())
             .Concat(signedIdentityKey.Public)
             .Concat(account.AccountSignatureKey).ToArray();
-            account.DeviceSignature = CryptoUtils.Sign(signedIdentityKey.Private, deviceMsg).ToByteString();
+            account.DeviceSignature = Curve.CalculateSignature(signedIdentityKey.Private, deviceMsg).ToByteString();
 
             //TODO: Finish 
             var identity = CreateSignalIdentity(jid, account.AccountSignatureKey);
@@ -401,7 +400,7 @@ namespace BaileysCSharp.Core.Utils
             {
                 for (uint i = creds.NextPreKeyId; i <= lastPreKeyId; i++)
                 {
-                    newPreKeys[i] = Curve.GenerateKeyPair();
+                    newPreKeys[i] = CryptoUtils.GenerateKeyPair();
                 }
             }
 

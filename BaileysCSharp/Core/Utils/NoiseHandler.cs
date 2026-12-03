@@ -1,6 +1,6 @@
 using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.WABinary;
-using BaileysCSharp.LibSignal;
+using BaileysCSharp.Core.Signal.LibSignal;
 using Google.Protobuf;
 using Proto;
 using System.Buffers;

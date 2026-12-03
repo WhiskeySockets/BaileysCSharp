@@ -4,11 +4,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.LibSignal;
-using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Signal.LibSignal;
 using static BaileysCSharp.Core.Utils.CryptoUtils;
 using static BaileysCSharp.Core.Utils.GenericUtils;
-using static BaileysCSharp.LibSignal.KeyHelper;
+using static BaileysCSharp.Core.Signal.LibSignal.KeyHelper;
 
 namespace BaileysCSharp.Core.Auth
 {
@@ -19,9 +18,9 @@ namespace BaileysCSharp.Core.Auth
         public static AuthenticationCreds InitAuthCreds()
         {
             var creds = new AuthenticationCreds();
-            creds.NoiseKey = Curve.GenerateKeyPair();
-            creds.PairingEphemeralKeyPair = Curve.GenerateKeyPair();
-            creds.SignedIdentityKey = Curve.GenerateKeyPair();
+            creds.NoiseKey = CryptoUtils.GenerateKeyPair();
+            creds.PairingEphemeralKeyPair = CryptoUtils.GenerateKeyPair();
+            creds.SignedIdentityKey = CryptoUtils.GenerateKeyPair();
             creds.SignedPreKey = SignedKeyPair(creds.SignedIdentityKey, 1);
             creds.RegistrationId = GenerateRegistrationId();
             creds.AdvSecretKey = RandomBytes(32).ToBase64();
@@ -51,7 +50,7 @@ namespace BaileysCSharp.Core.Auth
         {
             if (creds != null)
             {
-                creds.NoiseKey = Curve.GenerateKeyPair();
+                creds.NoiseKey = CryptoUtils.GenerateKeyPair();
                 creds.AdvSecretKey = RandomBytes(32).ToBase64();
             }
         }
@@ -75,14 +74,14 @@ namespace BaileysCSharp.Core.Auth
 
         public static SignedPreKey SignedKeyPair(KeyPair identityKeyPair, uint keyId)
         {
-            var preKey = Curve.GenerateKeyPair();
+            var preKey = CryptoUtils.GenerateKeyPair();
             var pubKey = GenerateSignalPubKey(preKey.Public);
 
 
 
 
 
-            var signature = Curve.Sign(identityKeyPair.Private, pubKey);
+            var signature = Curve.CalculateSignature(identityKeyPair.Private, pubKey);
 
             return new SignedPreKey()
             {

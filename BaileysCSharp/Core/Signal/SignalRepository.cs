@@ -1,11 +1,9 @@
 ﻿using Google.Protobuf;
 using Proto;
 using BaileysCSharp.Core.Auth;
-using BaileysCSharp.Core.Models.SenderKeys;
-using BaileysCSharp.Core.Models.Sessions;
-using BaileysCSharp.Core.Stores;
+using BaileysCSharp.Core.Signal.Group;
+using BaileysCSharp.Core.Signal.LibSignal;
 using BaileysCSharp.Core.Types.Messages;
-using BaileysCSharp.LibSignal;
 using static BaileysCSharp.Core.Utils.JidUtils;
 
 namespace BaileysCSharp.Core.Signal
@@ -14,10 +12,10 @@ namespace BaileysCSharp.Core.Signal
     {
         public void Dispose() {}
         public SignalStorage Storage { get; set; }
-        public SignalRepository(AuthenticationState auth)
+        public SignalRepository(AuthenticationState auth, ISignalKeySource? keySource = null)
         {
             Auth = auth;
-            Storage = new SignalStorage(Auth);
+            Storage = new SignalStorage(Auth, keySource);
         }
         public AuthenticationState Auth { get; }
 
@@ -57,8 +55,14 @@ namespace BaileysCSharp.Core.Signal
         {
             var builder = new GroupSessionBuilder(Storage);
             var senderName = JidToSignalSenderKeyName(senderKeyDistributionMessage.GroupId, author);
-            var senderMsg = Proto.SenderKeyDistributionMessage.Parser.ParseFrom(senderKeyDistributionMessage.AxolotlSenderKeyDistributionMessage.ToByteArray().Skip(1).ToArray());
-            Auth.Keys.Set(senderName, new SenderKeyRecord());
+            var serialized = senderKeyDistributionMessage.AxolotlSenderKeyDistributionMessage.ToByteArray();
+            if (serialized.Length < 2)
+            {
+                throw new GroupCipherException("SenderKeyDistributionMessage too short");
+            }
+            var senderMsg = Proto.SenderKeyDistributionMessage.Parser.ParseFrom(serialized.AsSpan(1).ToArray());
+            // Storage.LoadSenderKey yields an empty record when none exists; an existing record is kept and the
+            // distributed state is added to it (resetting it would drop the sender's earlier chain keys).
             builder.Process(senderName, senderMsg);
         }
 
@@ -74,12 +78,6 @@ namespace BaileysCSharp.Core.Signal
             var senderName = JidToSignalSenderKeyName(group, meId);
             var builder = new GroupSessionBuilder(Storage);
 
-            var senderKey = Auth.Keys.Get<SenderKeyRecord>(senderName);
-            if (senderKey == null)
-            {
-                Auth.Keys.Set(senderName, new SenderKeyRecord());
-            }
-
             var senderKeyDistributionMessage = builder.Create(senderName);
 
             var session = new GroupCipher(Storage, senderName);
@@ -92,11 +90,5 @@ namespace BaileysCSharp.Core.Signal
                 SenderKeyDistributionMessage = new byte[] { 51 }.Concat(senderKeyDistributionMessage.ToByteArray()).ToArray()
             };
         }
-    }
-
-    public class GroupCipherMessage
-    {
-        public byte[] CipherText { get; set; }
-        public byte[] SenderKeyDistributionMessage { get; set; }
     }
 }

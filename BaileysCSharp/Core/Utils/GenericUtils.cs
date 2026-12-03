@@ -7,7 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
 using BaileysCSharp.Core.WABinary;
-using BaileysCSharp.LibSignal;
+using BaileysCSharp.Core.Signal.LibSignal;
 
 namespace BaileysCSharp.Core.Utils
 {

@@ -1,6 +1,6 @@
 ﻿using Proto;
 using System.Diagnostics.CodeAnalysis;
-using BaileysCSharp.LibSignal;
+using BaileysCSharp.Core.Signal.LibSignal;
 using System.Text.Json.Serialization;
 using System.Text.Json;
 

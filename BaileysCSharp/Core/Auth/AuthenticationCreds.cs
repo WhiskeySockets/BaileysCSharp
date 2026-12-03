@@ -1,7 +1,6 @@
 ﻿using Proto;
 using System.Diagnostics.CodeAnalysis;
-using BaileysCSharp.LibSignal;
-using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Signal.LibSignal;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Utils.Json;
 using System.Text.Json.Serialization;

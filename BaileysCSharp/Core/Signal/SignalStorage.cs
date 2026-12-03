@@ -1,20 +1,26 @@
-﻿using BaileysCSharp.Core.Models;
+﻿using BaileysCSharp.Core.Signal.LibSignal;
 using Google.Protobuf;
 using BaileysCSharp.Core.Auth;
-using BaileysCSharp.Core.Models.SenderKeys;
+using BaileysCSharp.Core.Signal.Group;
 using BaileysCSharp.Core.Utils.Extensions;
-using BaileysCSharp.LibSignal;
 using static BaileysCSharp.Core.Utils.CryptoUtils;
 
 namespace BaileysCSharp.Core.Signal
 {
     public class SignalStorage
     {
-        public SignalStorage(AuthenticationState auth)
+        public SignalStorage(AuthenticationState auth, ISignalKeySource? keySource = null)
         {
             Creds = auth.Creds;
             Keys = auth.Keys;
+            KeySource = keySource ?? RandomSignalKeySource.Instance;
         }
+
+        /// <summary>Source of fresh keys (random by default; replace in tests for deterministic vectors).</summary>
+        public ISignalKeySource KeySource { get; set; }
+
+        /// <summary>Per-address / per-sender-key serialization of session and group operations.</summary>
+        public AddressQueue Queue { get; } = new AddressQueue();
 
         public AuthenticationCreds Creds { get; set; }
         public SignalKeyStore Keys { get; set; }
@@ -61,7 +67,12 @@ namespace BaileysCSharp.Core.Signal
 
         internal SenderKeyRecord LoadSenderKey(string senderName)
         {
-            return Keys.Get<SenderKeyRecord>(senderName);
+            return Keys.Get<SenderKeyRecord>(senderName) ?? new SenderKeyRecord();
+        }
+
+        internal bool HasSenderKey(string senderName)
+        {
+            return Keys.Get<SenderKeyRecord>(senderName) != null;
         }
 
         internal SessionRecord? LoadSession(ProtocolAddress address)

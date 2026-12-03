@@ -9,7 +9,7 @@ using static BaileysCSharp.Core.Utils.ValidateConnectionUtil;
 using static BaileysCSharp.Core.Utils.SignalUtils;
 using System.Collections.Generic;
 using Google.Protobuf;
-using BaileysCSharp.LibSignal;
+using BaileysCSharp.Core.Signal.LibSignal;
 using Org.BouncyCastle.Asn1.X509;
 
 namespace BaileysCSharp.Core.Types.Messages

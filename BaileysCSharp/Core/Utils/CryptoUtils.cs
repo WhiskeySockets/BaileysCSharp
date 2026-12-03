@@ -8,7 +8,7 @@ using Org.BouncyCastle.Crypto.Generators;
 using BaileysCSharp.Core.Utils.Extensions;
 using System.Security.Cryptography;
 using System.Text;
-using BaileysCSharp.LibSignal;
+using BaileysCSharp.Core.Signal.LibSignal;
 //using Sodium;
 
 namespace BaileysCSharp.Core.Utils
@@ -18,9 +18,18 @@ namespace BaileysCSharp.Core.Utils
     {
         public static byte[] GenerateSignalPubKey(byte[] publicKey)
         {
-            if (publicKey.Length == 33)
-                return publicKey;
-            return new byte[] { 5 }.Concat(publicKey).ToArray();
+            return Curve.PrefixKey(publicKey);
+        }
+
+        /// <summary>
+        /// Key pair with a bare 32-byte public key (the shape stored in creds and used by the noise
+        /// handshake), like Baileys' Utils/crypto Curve.generateKeyPair. Signal sessions use
+        /// <see cref="Curve.GenerateKeyPair"/> (33-byte prefixed public key) instead.
+        /// </summary>
+        public static KeyPair GenerateKeyPair()
+        {
+            var pair = Curve.GenerateKeyPair();
+            return new KeyPair { Private = pair.Private, Public = pair.Public.AsSpan(1).ToArray() };
         }
 
 
@@ -48,18 +57,6 @@ namespace BaileysCSharp.Core.Utils
             byte[] buffer = new byte[agreement.AgreementSize];
             agreement.CalculateAgreement(publicParamenter, buffer, 0);
             return buffer;
-        }
-
-        public static bool Verify(byte[] publicKey, byte[] message, byte[] signature)
-        {
-            publicKey = GenerateSignalPubKey(publicKey);
-            return Curve.VerifySignature(publicKey, message, signature);
-        }
-
-        public static byte[] Sign(byte[] privateKey, byte[] data)
-        {
-            var signature = Curve.Sign(privateKey, data);
-            return signature;
         }
 
         public static byte[] Md5(string input)
@@ -100,10 +97,8 @@ namespace BaileysCSharp.Core.Utils
         public static bool VerifyMac(byte[] data, byte[] key, byte[] mac, int length)
         {
             var calculatedMac = CalculateMAC(key, data).Take(length).ToArray();
-
-
-
-            return mac.ToBase64() == calculatedMac.ToBase64();
+            return mac.Length == length && calculatedMac.Length == length
+                && CryptographicOperations.FixedTimeEquals(mac, calculatedMac);
         }
 
         public static byte[] Sha256(IEnumerable<byte> data)
@@ -268,12 +263,6 @@ namespace BaileysCSharp.Core.Utils
                 return null;
             }
             // You may want to catch more exceptions here...
-        }
-
-        public static byte[] CalculateAgreement(byte[] publicKey, byte[] privateKey)
-        {
-            publicKey = publicKey.Skip(1).ToArray();
-            return Curve.GetSharedSecret(privateKey, publicKey);
         }
 
         public static byte[] GetDerivative(byte[] seed, byte[] key)

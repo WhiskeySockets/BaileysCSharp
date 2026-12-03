@@ -315,7 +315,7 @@ namespace WhatsSocketConsole
                 //await socket.NewsletterUpdateDescription(nl.Id, "Newsletter Description");
                 //var admin = await socket.NewsletterAdminCount(nl.Id);
 
-                //var info = await socket.NewsletterMetadata("120363184364170818@newsletter", BaileysCSharp.Core.Models.Newsletters.NewsletterMetaDataType.JID);
+                //var info = await socket.NewsletterMetadata("120363184364170818@newsletter", BaileysCSharp.Core.Signal.LibSignal.Newsletters.NewsletterMetaDataType.JID);
 
 
 

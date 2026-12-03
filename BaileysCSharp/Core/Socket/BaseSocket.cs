@@ -10,7 +10,7 @@ using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Utils;
 using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
-using BaileysCSharp.LibSignal;
+using BaileysCSharp.Core.Signal.LibSignal;
 using Google.Protobuf;
 using Proto;
 using System.Collections.Concurrent;
@@ -743,7 +743,7 @@ namespace BaileysCSharp.Core.Socket
             WS.MessageReceived += Client_MessageReceived;
             WS.ConnectFailed += OnFailure_Connection;
             /** ephemeral key pair used to encrypt/decrypt communication. Unique for each connection */
-            EphemeralKeyPair = Curve.GenerateKeyPair();
+            EphemeralKeyPair = CryptoUtils.GenerateKeyPair();
 
             /** WA noise protocol wrapper */
             noise = MakeNoiseHandler();

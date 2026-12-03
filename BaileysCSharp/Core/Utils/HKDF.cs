@@ -7,7 +7,7 @@ using Org.BouncyCastle.Crypto.Digests;
 using Org.BouncyCastle.Crypto.Generators;
 using System.Security.Cryptography;
 using System.Text;
-using BaileysCSharp.LibSignal;
+using BaileysCSharp.Core.Signal.LibSignal;
 //using Sodium;
 
 namespace BaileysCSharp.Core.Utils
