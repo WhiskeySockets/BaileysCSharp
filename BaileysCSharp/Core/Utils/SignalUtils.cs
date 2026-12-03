@@ -3,14 +3,13 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using BaileysCSharp.Core.Models.Sessions;
 using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Signal;
+using BaileysCSharp.Core.WABinary;
 using static BaileysCSharp.Core.Utils.GenericUtils;
 using static BaileysCSharp.Core.Utils.JidUtils;
-using static BaileysCSharp.Core.Helper.CryptoUtils;
-using BaileysCSharp.Core.Signal;
-using BaileysCSharp.Core.Stores;
-using BaileysCSharp.Core.Models.Sessions;
-using BaileysCSharp.Core.WABinary;
+using static BaileysCSharp.Core.Utils.CryptoUtils;
 
 namespace BaileysCSharp.Core.Utils
 {

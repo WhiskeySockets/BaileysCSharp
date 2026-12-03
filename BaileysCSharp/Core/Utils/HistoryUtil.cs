@@ -4,9 +4,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Media;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.WABinary;
 using static Proto.Message.Types;
-using BaileysCSharp.Core.Types;
 
 namespace BaileysCSharp.Core.Utils
 {

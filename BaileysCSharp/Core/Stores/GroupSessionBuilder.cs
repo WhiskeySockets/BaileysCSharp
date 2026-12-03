@@ -1,13 +1,13 @@
-﻿using Proto;
+﻿using BaileysCSharp.Core.Utils;
+using Proto;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Helper;
 using BaileysCSharp.Core.Models.SenderKeys;
-using BaileysCSharp.Core.NoSQL;
 using BaileysCSharp.Core.Signal;
+using BaileysCSharp.Core.Store;
 using BaileysCSharp.LibSignal;
 
 namespace BaileysCSharp.Core.Stores

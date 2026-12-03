@@ -1,6 +1,6 @@
-using BaileysCSharp.Core.Helper;
+using BaileysCSharp.Core.Utils;
+using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Models.Sessions;
-using BaileysCSharp.Core.NoSQL;
 using System.Text.Json.Serialization;
 
 namespace BaileysCSharp.LibSignal

@@ -1,4 +1,4 @@
-﻿using BaileysCSharp.Core.Models;
+﻿using BaileysCSharp.Core.Types.Groups;
 
 namespace BaileysCSharp.Core.Events.Stores
 {

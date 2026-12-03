@@ -1,4 +1,4 @@
-using BaileysCSharp.Core.Helper;
+using BaileysCSharp.Core.Utils;
 using System.Text.Json.Serialization;
 
 namespace BaileysCSharp.Core.Models.Sessions

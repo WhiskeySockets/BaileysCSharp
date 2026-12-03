@@ -6,10 +6,8 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
-using BaileysCSharp.LibSignal;
 using BaileysCSharp.Core.WABinary;
+using BaileysCSharp.LibSignal;
 
 namespace BaileysCSharp.Core.Utils
 {

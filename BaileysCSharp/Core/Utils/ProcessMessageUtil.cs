@@ -1,11 +1,10 @@
-﻿using BaileysCSharp.Core.Events;
-using BaileysCSharp.Core.Extensions;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
-using BaileysCSharp.Core.NoSQL;
-using BaileysCSharp.Core.Signal;
-using BaileysCSharp.Core.Stores;
-using BaileysCSharp.Core.Types;
+﻿using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Events;
+using BaileysCSharp.Core.Store;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
 using Proto;
 using System;
@@ -47,7 +46,7 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, BaseKeyStore keyStore, MemoryStore store, EventEmitter ev)
+        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, SignalKeyStore keyStore, LiteDbStore store, EventEmitter ev)
         {
             var meId = creds.Me.ID;
             var chat = new ChatModel()
@@ -143,7 +142,7 @@ namespace BaileysCSharp.Core.Utils
                         }
                         break;
                     case Message.Types.ProtocolMessage.Types.Type.MessageEdit:
-                        var editerResponse = protocolMsg.EditedMessage;
+                        var editedResponse = protocolMsg.EditedMessage;
                         break;
                             
 

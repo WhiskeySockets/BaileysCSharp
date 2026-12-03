@@ -1,4 +1,4 @@
-﻿namespace BaileysCSharp.Core.Events
+﻿namespace BaileysCSharp.Core.Events.Stores
 {
     public interface IEventStore
     {

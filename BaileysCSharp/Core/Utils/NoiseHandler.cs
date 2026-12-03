@@ -1,4 +1,3 @@
-using BaileysCSharp.Core.Helper;
 using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.WABinary;
 using BaileysCSharp.LibSignal;
@@ -44,7 +43,7 @@ namespace BaileysCSharp.Core.Utils
         {
             byte[] data = Encoding.UTF8.GetBytes(Constants.NoiseMode);
 
-            Hash = data.Length == 32 ? data : Helper.CryptoUtils.Sha256(data);
+            Hash = data.Length == 32 ? data : CryptoUtils.Sha256(data);
             Salt = Hash;
             EncKey = Hash;
             DecKey = Hash;
@@ -58,7 +57,7 @@ namespace BaileysCSharp.Core.Utils
 
         public byte[] Encrypt(byte[] plaintext)
         {
-            var result = Helper.CryptoUtils.EncryptAESGCM(plaintext, EncKey, GenerateIV(writeCounter), Hash);
+            var result = CryptoUtils.EncryptAESGCM(plaintext, EncKey, GenerateIV(writeCounter), Hash);
             writeCounter++;
             Authenticate(result);
             return result;
@@ -74,8 +73,8 @@ namespace BaileysCSharp.Core.Utils
         {
             if (!IsFinished)
             {
-                var concattted = Hash.Concat(buffer);
-                Hash = Helper.CryptoUtils.Sha256(Hash.Concat(buffer));
+                var concatenated = Hash.Concat(buffer);
+                Hash = CryptoUtils.Sha256(Hash.Concat(buffer));
             }
         }
 
@@ -87,7 +86,7 @@ namespace BaileysCSharp.Core.Utils
         private byte[] Decrypt(byte[] ciphertext)
         {
             var iv = GenerateIV(IsFinished ? readCounter : writeCounter);
-            var result = Helper.CryptoUtils.DecryptAESGCM(ciphertext, DecKey, iv, Hash);
+            var result = CryptoUtils.DecryptAESGCM(ciphertext, DecKey, iv, Hash);
 
             if (IsFinished)
             {
@@ -152,10 +151,10 @@ namespace BaileysCSharp.Core.Utils
         public byte[] ProcessHandShake(HandshakeMessage result, KeyPair noiseKey)
         {
             Authenticate(result.ServerHello.Ephemeral);
-            MixIntoKey(Helper.CryptoUtils.SharedKey(EphemeralKeyPair.Private, result.ServerHello.Ephemeral));
+            MixIntoKey(CryptoUtils.SharedKey(EphemeralKeyPair.Private, result.ServerHello.Ephemeral));
 
             var decStaticContent = Decrypt(result.ServerHello.Static);
-            MixIntoKey(Helper.CryptoUtils.SharedKey(EphemeralKeyPair.Private, decStaticContent));
+            MixIntoKey(CryptoUtils.SharedKey(EphemeralKeyPair.Private, decStaticContent));
 
             var certDecoded = Decrypt(result.ServerHello.Payload);
 
@@ -174,7 +173,7 @@ namespace BaileysCSharp.Core.Utils
             }
 
             var keyEnc = Encrypt(noiseKey.Public);
-            MixIntoKey(Helper.CryptoUtils.SharedKey(noiseKey.Private.ToByteString(), result.ServerHello.Ephemeral));
+            MixIntoKey(CryptoUtils.SharedKey(noiseKey.Private.ToByteString(), result.ServerHello.Ephemeral));
 
             return keyEnc;
         }
@@ -290,7 +289,7 @@ namespace BaileysCSharp.Core.Utils
 
         public (byte[] write, byte[] read) LocalHKDF(byte[] bytes)
         {
-            var hkdf = Helper.CryptoUtils.HKDF(bytes, 64, Salt, Encoding.UTF8.GetBytes(""));
+            var hkdf = CryptoUtils.HKDF(bytes, 64, Salt, Encoding.UTF8.GetBytes(""));
             return (hkdf.Take(32).ToArray(), hkdf.Skip(32).ToArray());
         }
     }

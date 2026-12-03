@@ -1,4 +1,4 @@
-﻿using BaileysCSharp.Core.Helper;
+﻿using BaileysCSharp.Core.Utils;
 
 namespace BaileysCSharp.Core.Models.SenderKeys
 {

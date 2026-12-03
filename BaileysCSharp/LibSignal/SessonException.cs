@@ -19,7 +19,7 @@ namespace BaileysCSharp.LibSignal
         public UntrustedIdentityKeyError() { }
         public UntrustedIdentityKeyError(string message) : base(message) { }
 
-        public UntrustedIdentityKeyError(string address, ByteString identityKey) : this($"{address} is not trused")
+        public UntrustedIdentityKeyError(string address, ByteString identityKey) : this($"{address} is not trusted")
         {
             Address = address;
             IdentityKey = identityKey;

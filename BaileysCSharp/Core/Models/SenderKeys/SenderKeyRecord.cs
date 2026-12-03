@@ -1,7 +1,7 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using System.Text.Json;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.NoSQL;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Utils.Json;
 using BaileysCSharp.LibSignal;
 
 namespace BaileysCSharp.Core.Models.SenderKeys

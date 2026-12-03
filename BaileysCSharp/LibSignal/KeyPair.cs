@@ -1,5 +1,4 @@
-﻿using BaileysCSharp.Core.Converters;
-using BaileysCSharp.Core.Helper;
+﻿using BaileysCSharp.Core.Utils.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 

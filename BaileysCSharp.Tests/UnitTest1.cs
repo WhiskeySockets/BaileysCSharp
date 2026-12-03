@@ -1,19 +1,18 @@
+using BaileysCSharp.Core.Models;
 using Newtonsoft.Json;
 using Proto;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Textsecure;
-using BaileysCSharp.Core.Extensions;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Models.Sessions;
-using BaileysCSharp.Core.NoSQL;
 using BaileysCSharp.Core.Signal;
+using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Utils;
+using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
 using BaileysCSharp.LibSignal;
-using BaileysCSharp.Core.Types;
 
 namespace BaileysCSharp.Tests
 {
@@ -45,7 +44,7 @@ namespace BaileysCSharp.Tests
                 authentication = AuthenticationCreds.Deserialize(File.ReadAllText(credsFile));
             }
             authentication = authentication ?? AuthenticationUtils.InitAuthCreds();
-            BaseKeyStore keys = new FileKeyStore(config.CacheRoot);
+            SignalKeyStore keys = new FileKeyStore(config.CacheRoot);
             config.Auth = new AuthenticationState()
             {
                 Creds = authentication,
@@ -104,7 +103,7 @@ namespace BaileysCSharp.Tests
                 authentication = AuthenticationCreds.Deserialize(File.ReadAllText(credsFile));
             }
             authentication = authentication ?? AuthenticationUtils.InitAuthCreds();
-            BaseKeyStore keys = new FileKeyStore(config.CacheRoot);
+            SignalKeyStore keys = new FileKeyStore(config.CacheRoot);
             config.Auth = new AuthenticationState()
             {
                 Creds = authentication,
@@ -154,7 +153,7 @@ namespace BaileysCSharp.Tests
                 authentication = AuthenticationCreds.Deserialize(File.ReadAllText(credsFile));
             }
             authentication = authentication ?? AuthenticationUtils.InitAuthCreds();
-            BaseKeyStore keys = new FileKeyStore(config.CacheRoot);
+            SignalKeyStore keys = new FileKeyStore(config.CacheRoot);
             config.Auth = new AuthenticationState()
             {
                 Creds = authentication,
@@ -381,7 +380,7 @@ Outgoing: 27797798179.17 done";
 
             var ah = new HashAntiTampering("WhatsApp Patch Integrity");
 
-            var result = ah.SubstarctThenAdd(ss, addBuffs, subBuffs);
+            var result = ah.SubtractThenAdd(ss, addBuffs, subBuffs);
 
             Assert.Pass();
 
@@ -564,7 +563,7 @@ Outgoing: 27797798179.17 done";
                 File.Delete(file);
             }
 
-            BaseKeyStore keys = new FileKeyStore(config.CacheRoot);
+            SignalKeyStore keys = new FileKeyStore(config.CacheRoot);
             config.Auth = new AuthenticationState()
             {
                 Creds = authentication,

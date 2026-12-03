@@ -2,22 +2,20 @@
 using QRCoder;
 using System.Buffers;
 using System.Diagnostics;
+using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Events;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
-using BaileysCSharp.Core.NoSQL;
-using BaileysCSharp.Core.Extensions;
-using BaileysCSharp.Core.Sockets;
-using BaileysCSharp.Exceptions;
-using BaileysCSharp.Core.Models.Sending.Media;
-using BaileysCSharp.Core.Models.Sending.NonMedia;
-using BaileysCSharp.Core.Models.Sending;
+using BaileysCSharp.Core.Exceptions;
+using BaileysCSharp.Core.Logging;
+using BaileysCSharp.Core.Socket;
 using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Sending.Media;
+using BaileysCSharp.Core.Types.Sending.NonMedia;
 using BaileysCSharp.Core.Utils;
+using BaileysCSharp.Core.Utils.Extensions;
 using System.Text.Json;
 using System.Text;
-using BaileysCSharp.Core.Logging;
-using BaileysCSharp.Core.WABinary;
 
 namespace WhatsSocketConsole
 {
@@ -43,7 +41,7 @@ namespace WhatsSocketConsole
             }
             authentication = authentication ?? AuthenticationUtils.InitAuthCreds();
 
-            BaseKeyStore keys = new FileKeyStore(config.CacheRoot);
+            SignalKeyStore keys = new FileKeyStore(config.CacheRoot);
 
             config.Logger.Level = LogLevel.Raw;
             config.Auth = new AuthenticationState()
@@ -59,7 +57,7 @@ namespace WhatsSocketConsole
             socket.EV.Connection.Update += Connection_Update;
             socket.EV.Message.Upsert += Message_Upsert;
             socket.EV.MessageHistory.Set += MessageHistory_Set;
-            socket.EV.Pressence.Update += Pressence_Update;
+            socket.EV.Presence.Update += Presence_Update;
 
 
             socket.MakeSocket();
@@ -67,7 +65,7 @@ namespace WhatsSocketConsole
             Console.ReadLine();
         }
 
-        private static void Pressence_Update(object? sender, PresenceModel e)
+        private static void Presence_Update(object? sender, PresenceModel e)
         {
             Console.WriteLine(JsonSerializer.Serialize(e));
         }
@@ -138,7 +136,7 @@ namespace WhatsSocketConsole
                             Text = "Hi there from C#",
                         });
 
-                        ////send a reply messagge
+                        ////send a reply message
                         //var quoted = await socket.SendMessage(msg.Key.RemoteJid,
                         //    new TextMessageContent() { Text = "Hi this is a C# reply" },
                         //    new MessageGenerationOptionsFromContent()

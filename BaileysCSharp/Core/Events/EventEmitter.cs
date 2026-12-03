@@ -6,21 +6,21 @@ using System.Data;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Events.Stores;
-using BaileysCSharp.Core.Models;
-using BaileysCSharp.Core.Stores;
-using BaileysCSharp.Core.WABinary;
-using ConnectionState = BaileysCSharp.Core.Types.ConnectionState;
-using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Logging;
+using BaileysCSharp.Core.Socket;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using ConnectionState = BaileysCSharp.Core.Types.ConnectionState;
 using System.Collections.Concurrent;
-using BaileysCSharp.Core.Models.Newsletters;
-using static BaileysCSharp.Core.Models.Newsletters.NewsletterSettings;
+using static BaileysCSharp.Core.Types.Newsletters.NewsletterSettings;
 
 namespace BaileysCSharp.Core.Events
 {
-
-    public delegate void EventEmitterHandler<T>(T args);
     public class EventEmitter : IDisposable
     {
         public void Dispose() {
@@ -38,7 +38,7 @@ namespace BaileysCSharp.Core.Events
         public ConnectionEventStore Connection { get; set; }
         public AuthEventStore Auth { get; set; }
         public MessagingEventStore Message { get; set; }
-        public PressenceEventStore Pressence { get; set; }
+        public PresenceEventStore Presence { get; set; }
         public MessageReceiptEventStore Receipt { get; set; }
         public ReactionEventStore Reaction { get; set; }
         public GroupParticipantEventStore GroupParticipant { get; set; }
@@ -56,7 +56,7 @@ namespace BaileysCSharp.Core.Events
             Events[typeof(ConnectionState).Name] = Connection = new ConnectionEventStore();
             Events[typeof(AuthenticationCreds).Name] = Auth = new AuthEventStore();
             Events[typeof(MessageEventModel).Name] = Message = new MessagingEventStore();
-            Events[typeof(PresenceModel).Name] = Pressence = new PressenceEventStore();
+            Events[typeof(PresenceModel).Name] = Presence = new PresenceEventStore();
             Events[typeof(MessageReceipt).Name] = Receipt = new MessageReceiptEventStore();
             Events[typeof(MessageReactionModel).Name] = Reaction = new ReactionEventStore();
             Events[typeof(GroupParticipantUpdateModel).Name] = GroupParticipant = new GroupParticipantEventStore();

@@ -1,10 +1,8 @@
-﻿using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
+﻿using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Models.SenderKeys;
-using BaileysCSharp.Core.NoSQL;
 using BaileysCSharp.Core.Signal;
-using BaileysCSharp.Core.Stores;
-using BaileysCSharp.Exceptions;
+using BaileysCSharp.Core.Store;
+using BaileysCSharp.Core.Utils;
 
 namespace BaileysCSharp.LibSignal
 {

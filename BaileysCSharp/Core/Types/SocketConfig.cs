@@ -4,16 +4,15 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Defaults;
 using BaileysCSharp.Core.Events;
-using BaileysCSharp.Core.Models.Sessions;
-using BaileysCSharp.Core.NoSQL;
-using BaileysCSharp.Core.Signal;
-using BaileysCSharp.Core.Stores;
-using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Logging;
-using BaileysCSharp.Core.Utils;
+using BaileysCSharp.Core.Signal;
+using BaileysCSharp.Core.Socket;
+using BaileysCSharp.Core.Store;
 
-namespace BaileysCSharp.Core.Models
+namespace BaileysCSharp.Core.Types
 {
     public class SocketConfig
     {
@@ -69,9 +68,9 @@ namespace BaileysCSharp.Core.Models
             return new SignalRepository(Auth);
         }
 
-        internal MemoryStore MakeStore(EventEmitter ev, DefaultLogger logger)
+        internal LiteDbStore MakeStore(EventEmitter ev, DefaultLogger logger)
         {
-            return new MemoryStore(CacheRoot, ev, logger);
+            return new LiteDbStore(CacheRoot, ev, logger);
         }
 
         internal Message PatchMessageBeforeSending(Message message, string[] jids)

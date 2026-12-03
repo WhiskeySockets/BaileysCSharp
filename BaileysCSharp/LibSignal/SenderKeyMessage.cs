@@ -4,9 +4,9 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Exceptions;
-using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Exceptions;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Utils;
 
 namespace BaileysCSharp.LibSignal
 {

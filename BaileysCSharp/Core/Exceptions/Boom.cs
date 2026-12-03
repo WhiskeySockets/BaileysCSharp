@@ -1,6 +1,6 @@
 ﻿using BaileysCSharp.Core.Events;
 
-namespace BaileysCSharp.Exceptions
+namespace BaileysCSharp.Core.Exceptions
 {
     public class BoomData
     {

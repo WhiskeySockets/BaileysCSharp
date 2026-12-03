@@ -11,26 +11,27 @@ using System.Reflection.Metadata;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
-using BaileysCSharp.Core.NoSQL;
-using BaileysCSharp.Core.Stores;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Events;
+using BaileysCSharp.Core.Exceptions;
+using BaileysCSharp.Core.Logging;
+using BaileysCSharp.Core.Store;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Media;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
-using BaileysCSharp.Exceptions;
 using static BaileysCSharp.Core.Utils.MediaMessageUtil;
 using static BaileysCSharp.Core.Utils.GenericUtils;
-using BaileysCSharp.Core.Events;
 using System.Runtime.CompilerServices;
-using BaileysCSharp.Core.Types;
 using System.Text.Json;
-using BaileysCSharp.Core.Logging;
 
 namespace BaileysCSharp.Core.Utils
 {
 
     public class ChatUtils
     {
-        public static async Task<Dictionary<string, SyncPatchesResult>> ExtractSyncedPathces(BinaryNode result)
+        public static async Task<Dictionary<string, SyncPatchesResult>> ExtractSyncedPatches(BinaryNode result)
         {
             var final = new Dictionary<string, SyncPatchesResult>();
             var syncNode = GetBinaryNodeChild(result, "sync");
@@ -89,7 +90,7 @@ namespace BaileysCSharp.Core.Utils
 
 
 
-        internal static async Task<(AppStateSyncVersion state, ChatMutationMap mutationMap)> DecodePatches(string name, List<SyncdPatch> syncds, AppStateSyncVersion appStateSyncVersion, BaseKeyStore keys, ulong minimumVersionNumber, DefaultLogger logger, bool validateMacs)
+        internal static async Task<(AppStateSyncVersion state, ChatMutationMap mutationMap)> DecodePatches(string name, List<SyncdPatch> syncds, AppStateSyncVersion appStateSyncVersion, SignalKeyStore keys, ulong minimumVersionNumber, DefaultLogger logger, bool validateMacs)
         {
             var newState = new AppStateSyncVersion();
             newState.Version = appStateSyncVersion.Version;
@@ -160,10 +161,10 @@ namespace BaileysCSharp.Core.Utils
         {
             var versionMac = to64BitNetworkOrder(version);
             var total = lthash.Concat(versionMac).Concat(Encoding.UTF8.GetBytes(name)).ToArray();
-            return Helper.CryptoUtils.HmacSign(total, key);
+            return CryptoUtils.HmacSign(total, key);
         }
 
-        private static AppStateSyncVersion DecodeSyncdPatch(SyncdPatch msg, string name, AppStateSyncVersion initialState, BaseKeyStore keys, Action<ChatMutation> onChatMutation, bool validateMacs)
+        private static AppStateSyncVersion DecodeSyncdPatch(SyncdPatch msg, string name, AppStateSyncVersion initialState, SignalKeyStore keys, Action<ChatMutation> onChatMutation, bool validateMacs)
         {
             if (validateMacs)
             {
@@ -191,7 +192,7 @@ namespace BaileysCSharp.Core.Utils
         {
             var versionMac = to64BitNetworkOrder(version);
             var total = snapshotMac.Concat(valueMacs.Map(x => x)).Concat(versionMac).Concat(Encoding.UTF8.GetBytes(type)).ToArray();
-            return Helper.CryptoUtils.HmacSign(total, key);
+            return CryptoUtils.HmacSign(total, key);
         }
 
         private static byte[] to64BitNetworkOrder(ulong version)
@@ -207,7 +208,7 @@ namespace BaileysCSharp.Core.Utils
             return SyncdMutations.Parser.ParseFrom(buffer);
         }
 
-        internal static (AppStateSyncVersion state, ChatMutationMap mutationMap) DecodeSyncdSnapshot(string name, SyncdSnapshot snapshot, BaseKeyStore keys, ulong minimumVersionNumber, DefaultLogger logger, bool validateMacs)
+        internal static (AppStateSyncVersion state, ChatMutationMap mutationMap) DecodeSyncdSnapshot(string name, SyncdSnapshot snapshot, SignalKeyStore keys, ulong minimumVersionNumber, DefaultLogger logger, bool validateMacs)
         {
             var newState = new AppStateSyncVersion();
             newState.Version = snapshot.Version.Version;
@@ -253,7 +254,7 @@ namespace BaileysCSharp.Core.Utils
             return (newState, mutationMap);
         }
 
-        private static AppStateSyncVersion DecodeSyncdMutations(RepeatedField<SyncdRecord> records, AppStateSyncVersion initialState, BaseKeyStore keys, Action<ChatMutation> onMutation, bool validateMacs)
+        private static AppStateSyncVersion DecodeSyncdMutations(RepeatedField<SyncdRecord> records, AppStateSyncVersion initialState, SignalKeyStore keys, Action<ChatMutation> onMutation, bool validateMacs)
         {
             var ltGenerator = new HashGenerator(initialState);
             foreach (var record in records)
@@ -262,7 +263,7 @@ namespace BaileysCSharp.Core.Utils
             }
             return ltGenerator.Finish();
         }
-        private static AppStateSyncVersion DecodeSyncdMutations(RepeatedField<SyncdMutation> msgMutations, AppStateSyncVersion initialState, BaseKeyStore keys, Action<ChatMutation> onMutation, bool validateMacs)
+        private static AppStateSyncVersion DecodeSyncdMutations(RepeatedField<SyncdMutation> msgMutations, AppStateSyncVersion initialState, SignalKeyStore keys, Action<ChatMutation> onMutation, bool validateMacs)
         {
             var ltGenerator = new HashGenerator(initialState);
             foreach (var item in msgMutations)
@@ -272,7 +273,7 @@ namespace BaileysCSharp.Core.Utils
             return ltGenerator.Finish();
         }
 
-        private static void DecodeSyncdMutation(HashGenerator ltGenerator, SyncdRecord record, SyncdMutation.Types.SyncdOperation operation, BaseKeyStore keys, bool validateMacs, Action<ChatMutation> onMutation)
+        private static void DecodeSyncdMutation(HashGenerator ltGenerator, SyncdRecord record, SyncdMutation.Types.SyncdOperation operation, SignalKeyStore keys, bool validateMacs, Action<ChatMutation> onMutation)
         {
             var key = GetKey(record.KeyId.Id, keys);
             var content = record.Value.Blob.ToByteArray();
@@ -280,18 +281,18 @@ namespace BaileysCSharp.Core.Utils
             var ogValueMac = content.Slice(-32);
             if (validateMacs)
             {
-                var contenthMac = GenerateMac(operation, encContent, record.KeyId.Id.ToByteArray(), key.ValueMacKey);
-                if (contenthMac.Compare(ogValueMac) != 0)
+                var contentMac = GenerateMac(operation, encContent, record.KeyId.Id.ToByteArray(), key.ValueMacKey);
+                if (contentMac.Compare(ogValueMac) != 0)
                     throw new Boom("HMAC content verification failed");
             }
 
-            var result = Helper.CryptoUtils.DecryptAesCbc(encContent, key.ValueEncryptionKey);
+            var result = CryptoUtils.DecryptAesCbc(encContent, key.ValueEncryptionKey);
             var syncAction = SyncActionData.Parser.ParseFrom(result);
 
 
             if (validateMacs)
             {
-                var hmac = Helper.CryptoUtils.HmacSign(syncAction.Index.ToByteArray(), key.IndexKey);
+                var hmac = CryptoUtils.HmacSign(syncAction.Index.ToByteArray(), key.IndexKey);
                 if (hmac.Compare(record.Index.Blob.ToByteArray()) != 0)
                     throw new Boom("HMAC index verification failed");
             }
@@ -322,12 +323,12 @@ namespace BaileysCSharp.Core.Utils
             last.Set([(byte)keyData.Length], last.Length - 1);
 
             var total = keyData.Concat(data).Concat(last).ToArray();
-            var hmac = Helper.CryptoUtils.HmacSign(total, key, "sha512");
+            var hmac = CryptoUtils.HmacSign(total, key, "sha512");
 
             return hmac.Slice(0, 32);
         }
 
-        private static MutationKey GetKey(ByteString id, BaseKeyStore keys)
+        private static MutationKey GetKey(ByteString id, SignalKeyStore keys)
         {
             var base64Key = id.ToBase64();
             var keyEnc = keys.Get<AppStateSyncKeyStructure>(base64Key);
@@ -339,7 +340,7 @@ namespace BaileysCSharp.Core.Utils
 
         private static MutationKey MutationKeys(byte[] keyData)
         {
-            var expanded = Helper.CryptoUtils.HKDF(keyData, 160, [], Encoding.UTF8.GetBytes("WhatsApp Mutation Keys"));
+            var expanded = CryptoUtils.HKDF(keyData, 160, [], Encoding.UTF8.GetBytes("WhatsApp Mutation Keys"));
             return new MutationKey()
             {
                 IndexKey = expanded.Slice(0, 32),
@@ -357,7 +358,7 @@ namespace BaileysCSharp.Core.Utils
             return stream;
         }
 
-        internal static void ProcessSyncAction(ChatMutation syncAction, EventEmitter eV, AuthenticationCreds creds, AccountSettings? accountSettings, MemoryStore store, DefaultLogger logger)
+        internal static void ProcessSyncAction(ChatMutation syncAction, EventEmitter eV, AuthenticationCreds creds, AccountSettings? accountSettings, LiteDbStore store, DefaultLogger logger)
         {
             var isInitialSync = accountSettings == null;
 
@@ -394,7 +395,7 @@ namespace BaileysCSharp.Core.Utils
                 // 1. if the account unarchiveChats setting is true
                 //   a. if the chat is archived, and no further messages have been received -- simple, keep archived
                 //   b. if the chat was archived, and the user received messages from the other person afterwards
-                //		then the chat should be marked unarchved --
+                //		then the chat should be marked unarchived --
                 //		we compare the timestamp of latest message from the other person to determine this
                 // 2. if the account unarchiveChats setting is false -- then it doesn't matter,
                 //	it'll always take an app state action to mark in unarchived -- which we'll get anyway

@@ -1,10 +1,9 @@
-﻿using Proto;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
-using static BaileysCSharp.Core.Utils.JidUtils;
+﻿using BaileysCSharp.Core.Utils;
+using Proto;
+using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
+using static BaileysCSharp.Core.Utils.JidUtils;
 using System.Text;
-using BaileysCSharp.Core.Extensions;
 
 namespace BaileysCSharp.Core.Signal
 {

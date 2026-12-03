@@ -1,4 +1,4 @@
-﻿using BaileysCSharp.Core.Helper;
+﻿using BaileysCSharp.Core.Utils.Json;
 using BaileysCSharp.LibSignal;
 using System.Text.Json;
 using System.Text.Json.Serialization;

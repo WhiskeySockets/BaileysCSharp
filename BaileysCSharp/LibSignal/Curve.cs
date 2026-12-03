@@ -13,7 +13,7 @@ using System.Linq;
 using System.Runtime.Intrinsics.X86;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Helper;
+using BaileysCSharp.Core.Utils.Extensions;
 
 namespace BaileysCSharp.LibSignal
 {

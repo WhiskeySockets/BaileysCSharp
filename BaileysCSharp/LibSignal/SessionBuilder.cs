@@ -3,11 +3,10 @@ using System;
 using System.Diagnostics;
 using System.Text;
 using Textsecure;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
 using BaileysCSharp.Core.Models.Sessions;
-using BaileysCSharp.Core.NoSQL;
 using BaileysCSharp.Core.Signal;
+using BaileysCSharp.Core.Utils;
+using BaileysCSharp.Core.Utils.Extensions;
 
 namespace BaileysCSharp.LibSignal
 {
@@ -103,7 +102,7 @@ namespace BaileysCSharp.LibSignal
 
             if (signedPreKeyPair == null)
             {
-                throw new SessonException("InMissingvalid SignedPreKey");
+                throw new SessonException("Invalid SignedPreKey");
             }
 
             var existingOpenSession = record.GetOpenSession();

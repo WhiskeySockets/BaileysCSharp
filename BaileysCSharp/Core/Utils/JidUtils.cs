@@ -3,10 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
 using BaileysCSharp.Core.Signal;
-using BaileysCSharp.Core.Types;
 
 namespace BaileysCSharp.Core.Utils
 {

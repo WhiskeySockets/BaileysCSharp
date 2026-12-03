@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Types.Chats;
 
 namespace BaileysCSharp.Core.Events.Stores
 {

@@ -3,23 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
+using BaileysCSharp.Core.Socket;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-    public interface IUpsertable<T>
-    {
-        public event EventHandler<T> Upsert;
-    }
-
-    public interface IUpdateable<T>
-    {
-        public event EventHandler<T> Update;
-    }
-
-    public interface IDeleteable<T>
-    {
-        public  event EventHandler<T> Delete;
-    }
 
     public abstract class DataEventStore<T> : IEventStore<T>
     {

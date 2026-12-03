@@ -1,5 +1,5 @@
 ﻿using LiteDB;
-using BaileysCSharp.Core.NoSQL;
+using BaileysCSharp.Core.Auth;
 using BaileysCSharp.LibSignal;
 
 namespace BaileysCSharp.Core.Models

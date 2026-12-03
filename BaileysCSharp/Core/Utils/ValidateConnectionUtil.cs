@@ -5,19 +5,19 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using static Proto.ClientPayload.Types;
-using BaileysCSharp.Core.Helper;
-using Google.Protobuf;
+using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Events;
-using BaileysCSharp.Core.Models;
-using BaileysCSharp.Exceptions;
-using BaileysCSharp.Core.Stores;
-using BaileysCSharp.Core.WABinary;
-using BaileysCSharp.Core.NoSQL;
-using static BaileysCSharp.Core.Utils.GenericUtils;
-using static BaileysCSharp.Core.Helper.CryptoUtils;
-using BaileysCSharp.LibSignal;
+using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Utils.Extensions;
+using BaileysCSharp.Core.WABinary;
+using Google.Protobuf;
+using static BaileysCSharp.Core.Utils.GenericUtils;
+using static BaileysCSharp.Core.Utils.CryptoUtils;
+using BaileysCSharp.LibSignal;
 using static Org.BouncyCastle.Math.EC.ECCurve;
 
 namespace BaileysCSharp.Core.Utils
@@ -27,7 +27,7 @@ namespace BaileysCSharp.Core.Utils
     {
         public static ClientPayload GenerateRegistrationNode(AuthenticationCreds creds, SocketConfig config)
         {
-            var appVersion = Helper.CryptoUtils.Md5(string.Join(".", config.Version));
+            var appVersion = CryptoUtils.Md5(string.Join(".", config.Version));
             var companion = new DeviceProps()
             {
                 Os = config.Browser[0],
@@ -184,7 +184,7 @@ namespace BaileysCSharp.Core.Utils
             var detailsHmac = ADVSignedDeviceIdentityHMAC.Parser.ParseFrom(deviceIdentityNode.ToByteArray());
 
 
-            var advSign = Helper.CryptoUtils.HmacSign(detailsHmac.Details.ToByteArray(), Convert.FromBase64String(creds.AdvSecretKey));
+            var advSign = CryptoUtils.HmacSign(detailsHmac.Details.ToByteArray(), Convert.FromBase64String(creds.AdvSecretKey));
 
             // check HMAC matches
             var hmac = detailsHmac.Hmac.ToBase64();
@@ -198,7 +198,7 @@ namespace BaileysCSharp.Core.Utils
             var accountMsg = new byte[] { 6, 0 }
             .Concat(account.Details.ToByteArray())
             .Concat(signedIdentityKey.Public).ToArray();
-            if (!Helper.CryptoUtils.Verify(account.AccountSignatureKey.ToByteArray(), accountMsg, account.AccountSignature.ToByteArray()))
+            if (!CryptoUtils.Verify(account.AccountSignatureKey.ToByteArray(), accountMsg, account.AccountSignature.ToByteArray()))
             {
                 End("Failed to verify account Signature", DisconnectReason.BadSession);
             }
@@ -311,7 +311,7 @@ namespace BaileysCSharp.Core.Utils
 
 
 
-        public static BinaryNode GetNextPreKeysNode(AuthenticationCreds creds, BaseKeyStore keys, uint count)
+        public static BinaryNode GetNextPreKeysNode(AuthenticationCreds creds, SignalKeyStore keys, uint count)
         {
             var preKeys = GetNextPreKeys(creds, keys, count);
 
@@ -361,7 +361,7 @@ namespace BaileysCSharp.Core.Utils
             };
         }
 
-        public static Dictionary<string, PreKeyPair> GetNextPreKeys(AuthenticationCreds creds, BaseKeyStore keys, uint count)
+        public static Dictionary<string, PreKeyPair> GetNextPreKeys(AuthenticationCreds creds, SignalKeyStore keys, uint count)
         {
             var keySet = GenerateOrGetPreKeys(creds, count);
 
@@ -380,7 +380,7 @@ namespace BaileysCSharp.Core.Utils
             return preKeys;
         }
 
-        private static Dictionary<string, PreKeyPair> GetPreKeys(BaseKeyStore keys, uint min, uint max)
+        private static Dictionary<string, PreKeyPair> GetPreKeys(SignalKeyStore keys, uint min, uint max)
         {
             List<string> ids = new List<string>();
             for (uint i = min; i < max; i++)
@@ -393,8 +393,8 @@ namespace BaileysCSharp.Core.Utils
         private static PreKeySet GenerateOrGetPreKeys(AuthenticationCreds creds, uint range)
         {
 
-            var avaliable = creds.NextPreKeyId - creds.FirstUnuploadedPreKeyId;
-            var remaining = range - avaliable;
+            var available = creds.NextPreKeyId - creds.FirstUnuploadedPreKeyId;
+            var remaining = range - available;
             var lastPreKeyId = creds.NextPreKeyId + remaining - 1;
             Dictionary<uint, KeyPair> newPreKeys = new Dictionary<uint, KeyPair>();
             if (remaining > 0)

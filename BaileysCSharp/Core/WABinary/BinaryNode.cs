@@ -1,4 +1,4 @@
-﻿using BaileysCSharp.Core.Helper;
+﻿using BaileysCSharp.Core.Utils.Json;
 using System.Dynamic;
 using System.Text.Json;
 using System.Text.Json.Nodes;

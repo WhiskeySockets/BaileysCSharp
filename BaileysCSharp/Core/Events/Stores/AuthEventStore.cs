@@ -1,4 +1,4 @@
-﻿using BaileysCSharp.Core.Types;
+﻿using BaileysCSharp.Core.Auth;
 
 namespace BaileysCSharp.Core.Events.Stores
 {

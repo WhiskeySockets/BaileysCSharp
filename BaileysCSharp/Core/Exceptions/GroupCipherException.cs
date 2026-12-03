@@ -1,4 +1,4 @@
-﻿namespace BaileysCSharp.Exceptions
+﻿namespace BaileysCSharp.Core.Exceptions
 {
     [Serializable]
     public class GroupCipherException : Exception

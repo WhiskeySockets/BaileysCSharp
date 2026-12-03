@@ -5,15 +5,13 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Models;
-using BaileysCSharp.Core.Models.Sessions;
-using BaileysCSharp.Core.Signal;
-using BaileysCSharp.Exceptions;
-using static BaileysCSharp.Core.Utils.JidUtils;
-using BaileysCSharp.Core.WABinary;
+using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Logging;
+using BaileysCSharp.Core.Signal;
+using BaileysCSharp.Core.WABinary;
+using static BaileysCSharp.Core.Utils.JidUtils;
 
-namespace BaileysCSharp.Core
+namespace BaileysCSharp.Core.Utils
 {
 
     public class MessageDecoder
@@ -36,7 +34,7 @@ namespace BaileysCSharp.Core
                 {
                     if (!AreJidsSameUser(from, meId))
                     {
-                        throw new Boom("receipient present, but msg not from me", Events.DisconnectReason.MissMatch);
+                        throw new Boom("recipient present, but msg not from me", Events.DisconnectReason.MissMatch);
                     }
                     chatId = recipient;
                 }
@@ -53,7 +51,7 @@ namespace BaileysCSharp.Core
                 {
                     if (!AreJidsSameUser(from, meLid))
                     {
-                        throw new Boom("receipient present, but msg not from me", Events.DisconnectReason.MissMatch);
+                        throw new Boom("recipient present, but msg not from me", Events.DisconnectReason.MissMatch);
                     }
                     chatId = recipient;
                 }

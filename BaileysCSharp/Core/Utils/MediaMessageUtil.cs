@@ -6,14 +6,14 @@ using System.Linq;
 using System.Net.Http;
 using System.Text;
 using System.Threading.Tasks;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
+using BaileysCSharp.Core.Exceptions;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Media;
+using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
-using BaileysCSharp.Exceptions;
 using static Proto.Message.Types.BCallMessage.Types;
 using static Proto.Message.Types.InteractiveMessage.Types;
 using static System.Runtime.InteropServices.JavaScript.JSType;
-using BaileysCSharp.Core.Types;
 using System.Text.Json;
 
 namespace BaileysCSharp.Core.Utils
@@ -87,7 +87,7 @@ namespace BaileysCSharp.Core.Utils
                     data = data.Slice(AES_CHUNK_SIZE);
                 }
 
-                var decrypted = Helper.CryptoUtils.DecryptAesCbcWithIV(data, keys.CipherKey, iv);
+                var decrypted = CryptoUtils.DecryptAesCbcWithIV(data, keys.CipherKey, iv);
                 return decrypted;
             }
         }
@@ -96,7 +96,7 @@ namespace BaileysCSharp.Core.Utils
 
         public static MediaDecryptionKeyInfo GetMediaKeys(byte[] buffer, string mediaType)
         {
-            var expandedMediaKey = Helper.CryptoUtils.HKDF(buffer, 112, [], HkdifInfoKey(mediaType));
+            var expandedMediaKey = CryptoUtils.HKDF(buffer, 112, [], HkdfInfoKey(mediaType));
             return new MediaDecryptionKeyInfo()
             {
                 IV = expandedMediaKey.Slice(0, 16),
@@ -105,7 +105,7 @@ namespace BaileysCSharp.Core.Utils
             };
         }
 
-        public static byte[] HkdifInfoKey(string type)
+        public static byte[] HkdfInfoKey(string type)
         {
             type = type.ToLower();
             var hkdfInfo = Constants.MEDIA_HKDF_KEY_MAPPING[type];

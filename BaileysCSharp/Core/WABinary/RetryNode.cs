@@ -1,5 +1,5 @@
 ﻿using Proto;
-using BaileysCSharp.Exceptions;
+using BaileysCSharp.Core.Exceptions;
 
 namespace BaileysCSharp.Core.WABinary
 {

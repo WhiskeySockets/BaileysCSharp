@@ -1,12 +1,12 @@
 ﻿using Google.Protobuf;
 using Proto;
+using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Models.SenderKeys;
 using BaileysCSharp.Core.Models.Sessions;
-using BaileysCSharp.Core.NoSQL;
 using BaileysCSharp.Core.Stores;
+using BaileysCSharp.Core.Types.Messages;
 using BaileysCSharp.LibSignal;
 using static BaileysCSharp.Core.Utils.JidUtils;
-using BaileysCSharp.Core.Types;
 
 namespace BaileysCSharp.Core.Signal
 {

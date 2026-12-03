@@ -10,6 +10,6 @@ public class SyncState
 
     public bool? IsNewLogin { get; set; }
     public string? Msg { get; set; }
-    public uint Prograss { get; set; }
+    public uint Progress { get; set; }
 
 }

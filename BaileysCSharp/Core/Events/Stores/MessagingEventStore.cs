@@ -1,5 +1,5 @@
 ﻿using Proto;
-using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Messages;
 
 namespace BaileysCSharp.Core.Events.Stores
 {

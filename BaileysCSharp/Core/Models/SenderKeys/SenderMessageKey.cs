@@ -1,5 +1,6 @@
 ﻿using System.Text;
-using BaileysCSharp.Core.Helper;
+using BaileysCSharp.Core.Utils;
+using BaileysCSharp.Core.Utils.Extensions;
 
 namespace BaileysCSharp.Core.Models.SenderKeys
 {

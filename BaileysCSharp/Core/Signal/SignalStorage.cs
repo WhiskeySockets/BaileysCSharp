@@ -1,11 +1,10 @@
-﻿using Google.Protobuf;
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Models;
+﻿using BaileysCSharp.Core.Models;
+using Google.Protobuf;
+using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Models.SenderKeys;
-using BaileysCSharp.Core.NoSQL;
+using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.LibSignal;
-using static BaileysCSharp.Core.Helper.CryptoUtils;
-using BaileysCSharp.Core.Types;
+using static BaileysCSharp.Core.Utils.CryptoUtils;
 
 namespace BaileysCSharp.Core.Signal
 {
@@ -18,7 +17,7 @@ namespace BaileysCSharp.Core.Signal
         }
 
         public AuthenticationCreds Creds { get; set; }
-        public BaseKeyStore Keys { get; set; }
+        public SignalKeyStore Keys { get; set; }
 
 
         public bool IsTrustedIdentity(string fqAddr, ByteString identityKey)

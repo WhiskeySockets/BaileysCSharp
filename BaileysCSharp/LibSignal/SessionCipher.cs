@@ -1,8 +1,9 @@
-using BaileysCSharp.Core.Helper;
+using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Models.Sessions;
 using BaileysCSharp.Core.Signal;
-using BaileysCSharp.Core.Types;
-using BaileysCSharp.Exceptions;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Utils;
+using BaileysCSharp.Core.Utils.Extensions;
 using Google.Protobuf;
 using System.Text;
 using Textsecure;

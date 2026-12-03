@@ -1,6 +1,5 @@
-using BaileysCSharp.Core.Helper;
-using BaileysCSharp.Core.Stores;
-using BaileysCSharp.Exceptions;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Exceptions;
 using Google.Protobuf;
 using Proto;
 using System.Text;
@@ -26,7 +25,7 @@ namespace BaileysCSharp.Core.Utils
             var hashArrayBuffer = new byte[InitialState.Hash.Length];
             var LT_HASH_ANTI_TAMPERING = new HashAntiTampering("WhatsApp Patch Integrity");
 
-            var result = LT_HASH_ANTI_TAMPERING.SubstarctThenAdd(hashArrayBuffer, addBuffs, subBuffs);
+            var result = LT_HASH_ANTI_TAMPERING.SubtractThenAdd(hashArrayBuffer, addBuffs, subBuffs);
 
             return new AppStateSyncVersion()
             {
