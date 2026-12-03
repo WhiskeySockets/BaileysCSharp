@@ -106,8 +106,52 @@ namespace WhatsSocketConsole
             }
         }
 
+        private static void PrintMessageLines(MessageEventModel e)
+        {
+            var tag = e.Type == MessageEventType.Notify ? "[notify]" : "[append]";
+            foreach (var msg in e.Messages)
+            {
+                var from = msg.Key?.RemoteJid ?? "?";
+                if (!string.IsNullOrEmpty(msg.Key?.Participant))
+                    from += $" / {msg.Key!.Participant}";
+                if (!string.IsNullOrEmpty(msg.PushName))
+                    from += $" ({msg.PushName})";
+                Console.WriteLine($"{tag} {from} fromMe={msg.Key?.FromMe == true} {DescribeMessage(msg.Message)}");
+            }
+        }
+
+        private static string DescribeMessage(Message? message)
+        {
+            if (message == null)
+                return "<no message>";
+
+            string? text = null;
+            if (!string.IsNullOrEmpty(message.Conversation))
+                text = message.Conversation;
+            else if (!string.IsNullOrEmpty(message.ExtendedTextMessage?.Text))
+                text = message.ExtendedTextMessage.Text;
+
+            if (text == null)
+            {
+                if (message.ProtocolMessage != null)
+                    return $"protocolMessage:{message.ProtocolMessage.Type}";
+
+                var field = Message.Descriptor.Fields.InFieldNumberOrder()
+                    .Where(f => f.Accessor.HasValue(message))
+                    .OrderBy(f => f.Name is "messageContextInfo" or "senderKeyDistributionMessage" ? 1 : 0)
+                    .FirstOrDefault();
+                return field?.Name ?? "<empty>";
+            }
+
+            text = text.Replace("\r", " ").Replace("\n", " ");
+            return text.Length > 120 ? text.Substring(0, 120) + "..." : text;
+        }
+
         private static async Task HandleMessageUpsert(MessageEventModel e)
         {
+            if (e.Type == MessageEventType.Notify || e.Type == MessageEventType.Append)
+                PrintMessageLines(e);
+
             //offline messages synced
             if (e.Type == MessageEventType.Append)
             {
