@@ -127,21 +127,58 @@ namespace BaileysCSharp.Tests.Signal
             Assert.That(() => { cipher.Encrypt(Bytes("x")); }, Throws.TypeOf<SessionError>());
         }
 
+        private sealed class WarningRecorder : BaileysCSharp.Core.Logging.ILogger
+        {
+            public List<string> Warnings { get; } = new();
+            public BaileysCSharp.Core.Logging.LogLevel Level { get; set; }
+            public void Debug(object? obj, string message) { }
+            public void Debug(string message) { }
+            public void Error(Exception ex, string message) { }
+            public void Error(object? obj, string message) { }
+            public void Error(string message) { }
+            public void Info(object? obj, string message) { }
+            public void Info(string message) { }
+            public void Raw(object obj, string message) { }
+            public void Trace(object? obj, string message) { }
+            public void Trace(string message) { }
+            public void Warn(object? obj, string message) => Warnings.Add(message);
+            public void Warn(string message) => Warnings.Add(message);
+        }
+
         [Test]
-        public void InitOutgoing_RejectsBadSignedPreKeySignature()
+        public void InitOutgoing_BadSignedPreKeySignature_LogsWarningAndStillCreatesSession()
         {
             var alice = Party.Create();
             var bob = Party.Create();
+            var log = new WarningRecorder();
+            alice.Storage.Logger = log;
             var bundle = bob.Bundle();
             bundle.SignedPreKey.Signature = (byte[])bundle.SignedPreKey.Signature.Clone();
             bundle.SignedPreKey.Signature[10] ^= 0x01;
-            Assert.That(() => { new SessionBuilder(alice.Storage, new ProtocolAddress(BobJid)).InitOutGoing(bundle); }, Throws.TypeOf<SessionError>());
 
-            // Signed by a different identity key.
+            SessionRecord? record = null;
+            Assert.That(() => { record = new SessionBuilder(alice.Storage, new ProtocolAddress(BobJid)).InitOutGoing(bundle); }, Throws.Nothing);
+            Assert.That(record?.GetOpenSession(), Is.Not.Null);
+            Assert.That(log.Warnings, Has.Count.EqualTo(1));
+            Assert.That(log.Warnings[0], Does.Contain("signed pre-key"));
+
+            // Signed by a different identity key: also only a warning.
             var mallory = Party.Create();
             var forged = bob.Bundle();
             forged.IdentityKey = CryptoUtils.GenerateSignalPubKey(mallory.Auth.Creds.SignedIdentityKey.Public);
-            Assert.That(() => { new SessionBuilder(alice.Storage, new ProtocolAddress(BobJid)).InitOutGoing(forged); }, Throws.TypeOf<SessionError>());
+            Assert.That(() => { new SessionBuilder(alice.Storage, new ProtocolAddress(BobJid)).InitOutGoing(forged); }, Throws.Nothing);
+            Assert.That(log.Warnings, Has.Count.EqualTo(2));
+        }
+
+        [Test]
+        public void InitOutgoing_ValidSignature_LogsNothing()
+        {
+            var alice = Party.Create();
+            var bob = Party.Create();
+            var log = new WarningRecorder();
+            alice.Storage.Logger = log;
+            new SessionBuilder(alice.Storage, new ProtocolAddress(BobJid)).InitOutGoing(bob.Bundle());
+            Assert.That(log.Warnings, Is.Empty);
         }
 
         [Test]

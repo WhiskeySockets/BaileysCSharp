@@ -29,10 +29,23 @@ namespace BaileysCSharp.Core.Socket
         private CancellationTokenSource? qrTimerToken;
         private CancellationTokenSource? keepAliveCts;
         private KeepAliveLoop? keepAlive;
+        private Task keepAliveTask = Task.CompletedTask;
+        private Task qrTask = Task.CompletedTask;
         private SocketConnection? connection;
         private readonly PendingQueries pendingQueries = new();
         private TaskCompletionSource<BinaryNode>? handshakeWaiter;
         private int closedFlag;
+        private int connectStarted;
+        private int disposed;
+        private readonly TaskCompletionSource endCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private static readonly TimeSpan EndJoinTimeout = TimeSpan.FromSeconds(5);
+        private static readonly TimeSpan DisposeWaitTimeout = TimeSpan.FromSeconds(10);
+
+        /// <summary>
+        /// True once the socket was ended (for any cause). A <see cref="WASocket"/> is single-use: after the close event it is terminal,
+        /// calls fail with Boom 428 and <see cref="ConnectAsync"/> throws. Create a new socket (see <see cref="WASocketSupervisor"/>) to reconnect.
+        /// </summary>
+        public bool IsClosed => Volatile.Read(ref closedFlag) == 1;
 
         /// <summary>Time of the last inbound frame of the current connection (Baileys <c>lastDateRecv</c>).</summary>
         public DateTime? lastReceived => keepAlive?.LastReceived?.LocalDateTime;
@@ -68,32 +81,66 @@ namespace BaileysCSharp.Core.Socket
 
         private TimeProvider Time => SocketConfig.TimeProvider;
 
+        /// <summary>
+        /// Ends the connection if it is still running (waits up to 10 s for the close to complete) and releases what the socket created
+        /// itself (event emitter, store, signal repository, transport). Objects supplied through <see cref="SocketConfig"/> (keys, logger, auth)
+        /// belong to the caller and are never disposed. Calling it again, or after the socket was closed, does not emit another close event.
+        /// </summary>
         public void Dispose()
         {
-            End(new Boom("Connection closed"));
-            keepAliveCts?.Cancel();
-            connection?.Dispose();
+            if (Interlocked.Exchange(ref disposed, 1) == 1)
+            {
+                return;
+            }
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
 
-            Store.Destroy();
-            Store.DisposeDb();
-            Logger.Dispose();
-            EV.Dispose();
-            Repository.Dispose();
-            Store.Dispose();
-            Keys.Dispose();
-            events.Clear();
-            qrTimerToken?.Cancel();
+        /// <summary>Derived sockets override this (calling the base first) instead of hiding <see cref="Dispose()"/>.</summary>
+        protected virtual void Dispose(bool disposing)
+        {
+            if (!disposing)
+            {
+                return;
+            }
+
+            // idempotent: a no-op when the socket was already closed
+            var end = EndAsync(new Boom("Connection closed", new BoomData(428)));
+            try
+            {
+                end.Wait(DisposeWaitTimeout);
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug(new { ex.Message }, "error while ending the connection in Dispose");
+            }
+
+            connection?.Dispose();
             qrTimerToken?.Dispose();
             keepAliveCts?.Dispose();
+
+            try
+            {
+                Store.DisposeDb();
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug(new { ex.Message }, "error while disposing the store");
+            }
+            Repository.Dispose();
+            EV.Dispose();
+            events.Clear();
             MessageRetries.Clear();
         }
 
+        /// <summary>Ends the connection. With <paramref name="destroyStore"/> it waits (up to 10 s) for the close to complete and then disposes the store.</summary>
         public void EndConnection(bool destroyStore = false)
         {
-            End(new Boom("Connection closed"));
+            var end = EndAsync(new Boom("Connection closed", new BoomData(428)));
 
             if (destroyStore)
             {
+                end.Wait(DisposeWaitTimeout);
                 Store.Destroy();
                 Store.DisposeDb();
             }
@@ -188,7 +235,15 @@ namespace BaileysCSharp.Core.Socket
         {
             keepAliveCts?.Cancel();
             keepAliveCts = CancellationTokenSource.CreateLinkedTokenSource(conn.Token);
-            keepAlive?.Start(keepAliveCts.Token);
+            if (keepAlive != null)
+            {
+                keepAliveTask = keepAlive.Start(keepAliveCts.Token);
+            }
+            if (IsClosed)
+            {
+                // closed while the handshake was finishing
+                keepAliveCts.Cancel();
+            }
         }
 
         private KeepAliveLoop CreateKeepAlive(SocketConnection conn)
@@ -360,7 +415,7 @@ namespace BaileysCSharp.Core.Socket
             qrTimerToken = new CancellationTokenSource();
 
             // the QR rotation takes minutes: it must not occupy the ordered dispatcher (pair-success arrives meanwhile)
-            _ = RunQrLoopAsync(refNodes, qrTimerToken.Token);
+            qrTask = RunQrLoopAsync(refNodes, qrTimerToken.Token);
             return true;
         }
 
@@ -706,6 +761,7 @@ namespace BaileysCSharp.Core.Socket
          *
          * Fire-and-forget compatibility wrapper around <see cref="ConnectAsync"/>; failures are reported through the close event.
          */
+        [Obsolete("Use ConnectAsync (or WASocketSupervisor to keep a connection alive). A WASocket is single-use: it cannot be reconnected after it closed.")]
         public void MakeSocket()
         {
             _ = ObserveConnectAsync(ConnectAsync());
@@ -728,13 +784,18 @@ namespace BaileysCSharp.Core.Socket
         /// Opens the WebSocket, starts the reader/writer/dispatcher loops and runs the Noise handshake, all bounded by
         /// <see cref="SocketConfig.ConnectTimeoutMs"/>. Completes when the transport handshake finished (login completes later with the
         /// <c>success</c> node). Any failure ends the connection (close event) and is rethrown.
+        /// A socket can be connected once; after it closed, create a new one (see <see cref="WASocketSupervisor"/>).
         /// </summary>
+        /// <exception cref="InvalidOperationException">The socket is closed or <see cref="ConnectAsync"/> was already called.</exception>
         public Task ConnectAsync()
         {
-            var previous = connection;
-            if (previous != null)
+            if (IsClosed)
             {
-                _ = ObserveStopAsync(previous);
+                throw new InvalidOperationException("This WASocket is closed and cannot be reconnected. Create a new WASocket per connection, or use WASocketSupervisor to reconnect automatically.");
+            }
+            if (Interlocked.Exchange(ref connectStarted, 1) == 1)
+            {
+                throw new InvalidOperationException("ConnectAsync was already called on this WASocket. A WASocket is single-use; use WASocketSupervisor to reconnect.");
             }
 
             /** ephemeral key pair used to encrypt/decrypt communication. Unique for each connection */
@@ -747,9 +808,6 @@ namespace BaileysCSharp.Core.Socket
             UniqueTagId = GenerateMdTagPrefix();
             Epoch = 1;
 
-            pendingQueries.Open();
-            Volatile.Write(ref closedFlag, 0);
-
             var conn = new SocketConnection(
                 SocketConfig.TransportFactory(),
                 decodeFrame: frame => DecodeFrame(currentNoise, frame),
@@ -758,8 +816,14 @@ namespace BaileysCSharp.Core.Socket
                 onFrame: OnInlineFrame,
                 onClosed: OnConnectionClosed,
                 logger: Logger);
-            connection = conn;
             keepAlive = CreateKeepAlive(conn);
+            connection = conn;
+            if (IsClosed)
+            {
+                // EndAsync ran before the connection was published and could not stop it
+                conn.Dispose();
+                return Task.FromException(PendingQueries.ClosedError());
+            }
 
             BeforeConnect();
             return ConnectCoreAsync(conn);
@@ -819,7 +883,7 @@ namespace BaileysCSharp.Core.Socket
                     OperationCanceledException => PendingQueries.ClosedError(),
                     _ => new Boom($"WebSocket Error ({ex.Message})", new BoomData(GetCodeFromWsError(ex))),
                 };
-                End(boom);
+                await EndAsync(boom).ConfigureAwait(false);
                 throw boom;
             }
         }
@@ -859,7 +923,7 @@ namespace BaileysCSharp.Core.Socket
             End(PendingQueries.ClosedError());
         }
 
-        private async Task ObserveStopAsync(SocketConnection conn)
+        private async Task StopConnectionAsync(SocketConnection conn)
         {
             try
             {
@@ -893,41 +957,92 @@ namespace BaileysCSharp.Core.Socket
             Logger.Error(error, $"unexpected error in '{message}'");
         }
 
-        /// <summary>
-        /// Single funnel for every close cause: stops keep-alive/QR, fails all pending queries, stops the connection loops
-        /// and emits the close update. Idempotent per connection.
-        /// </summary>
+        /// <summary>Fire-and-forget funnel for internal close causes (handlers running on the loops must not await the join of those loops).</summary>
         private void End(Exception? error)
+        {
+            _ = EndAsync(error);
+        }
+
+        /// <summary>
+        /// Single funnel for every close cause (stream error, keep-alive timeout, transport close, logout, QR exhausted, user call):
+        /// port of Baileys <c>end()</c>. Idempotent and safe to call concurrently: exactly one close update is emitted per socket and every
+        /// caller gets the same task, which completes after the timers were stopped, pending queries failed, the connection loops joined
+        /// and the close update emitted. Never throws. Do not await it from inside an event handler running on the connection loops.
+        /// </summary>
+        public Task EndAsync(Exception? error = null)
         {
             if (Interlocked.Exchange(ref closedFlag, 1) == 1)
             {
                 Logger.Trace(new { trace = error?.StackTrace }, "connection already closed");
-                return;
+                return endCompleted.Task;
             }
 
-            Logger.Trace(new { trace = error?.StackTrace }, error != null ? "connection errored" : "connection closed");
-            keepAliveCts?.Cancel();
-            qrTimerToken?.Cancel();
+            _ = RunEndAsync(error);
+            return endCompleted.Task;
+        }
 
-            var reason = error ?? PendingQueries.ClosedError();
-            pendingQueries.FailAll(reason);
-            Interlocked.Exchange(ref handshakeWaiter, null)?.TrySetException(reason);
-
-            var conn = connection;
-            if (conn != null)
+        private async Task RunEndAsync(Exception? error)
+        {
+            try
             {
-                _ = ObserveStopAsync(conn);
-            }
+                Logger.Trace(new { trace = error?.StackTrace }, error != null ? "connection errored" : "connection closed");
+                try { keepAliveCts?.Cancel(); } catch (ObjectDisposedException) { }
+                try { qrTimerToken?.Cancel(); } catch (ObjectDisposedException) { }
 
-            EV.Emit(EmitType.Update, new ConnectionState()
-            {
-                Connection = WAConnectionState.Close,
-                LastDisconnect = new LastDisconnect()
+                var reason = error ?? PendingQueries.ClosedError();
+                pendingQueries.FailAll(reason);
+                Interlocked.Exchange(ref handshakeWaiter, null)?.TrySetException(reason);
+
+                var conn = connection;
+                if (conn != null)
                 {
-                    Date = DateTime.Now,
-                    Error = error
+                    await StopConnectionAsync(conn).ConfigureAwait(false);
                 }
-            });
+
+                try
+                {
+                    await Task.WhenAll(keepAliveTask, qrTask).WaitAsync(EndJoinTimeout).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Trace($"timers did not stop cleanly: {ex.Message}");
+                }
+
+                try
+                {
+                    // release events that are still buffered so the app sees them before the close
+                    EV.Flush(true);
+                }
+                catch (Exception ex)
+                {
+                    Logger.Debug(new { ex.Message }, "error while flushing buffered events on close");
+                }
+
+                try
+                {
+                    EV.Emit(EmitType.Update, new ConnectionState()
+                    {
+                        Connection = WAConnectionState.Close,
+                        LastDisconnect = new LastDisconnect()
+                        {
+                            Date = DateTime.Now,
+                            Error = error
+                        }
+                    });
+                }
+                catch (Exception ex)
+                {
+                    OnUnexpectedError(ex, "close update");
+                }
+            }
+            catch (Exception ex)
+            {
+                OnUnexpectedError(ex, "end");
+            }
+            finally
+            {
+                endCompleted.TrySetResult();
+            }
         }
 
         public void NewAuth()

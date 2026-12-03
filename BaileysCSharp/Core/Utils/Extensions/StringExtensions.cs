@@ -27,12 +27,14 @@ namespace BaileysCSharp.Core.Utils.Extensions
 
         public static ulong ToUInt64(this string? info)
         {
+            if (info == null)
+                return 0;
             info = info.Trim(' ', '\n', '\r');
             if (string.IsNullOrEmpty(info))
             {
                 return 0;
             }
-            return Convert.ToUInt32(info);
+            return Convert.ToUInt64(info);
         }
 }
 }

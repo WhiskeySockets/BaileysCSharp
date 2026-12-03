@@ -19,10 +19,13 @@ namespace BaileysCSharp.Core.Socket
 {
     public abstract class ChatSocket : BaseSocket
     {
-        public new void Dispose()
+        protected override void Dispose(bool disposing)
         {
-            processingMutex.Dispose();
-            base.Dispose();
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                processingMutex.Dispose();
+            }
         }
 
         protected ProcessingMutex processingMutex;

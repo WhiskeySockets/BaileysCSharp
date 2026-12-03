@@ -26,11 +26,39 @@ namespace WhatsSocketConsole
         static WASocket socket;
         public static object locker = new object();
 
+        private const string SessionName = "56514245845745060";
+
         static void Main(string[] args)
+        {
+            // A WASocket is single-use: the supervisor creates a new one for every connection (creds.json is re-read each time,
+            // so the credentials written after pairing are picked up by the automatic restart) and reconnects with backoff.
+            var supervisor = new WASocketSupervisor(CreateSocket);
+            supervisor.SocketCreated += socketCreated =>
+            {
+                // handlers belong to this socket only; they do not accumulate across reconnects
+                socket = socketCreated;
+                socketCreated.EV.Auth.Update += Auth_Update;
+                socketCreated.EV.Connection.Update += Connection_Update;
+                socketCreated.EV.Message.Upsert += Message_Upsert;
+                socketCreated.EV.MessageHistory.Set += MessageHistory_Set;
+                socketCreated.EV.Presence.Update += Presence_Update;
+                return Task.CompletedTask;
+            };
+
+            using var cts = new CancellationTokenSource();
+            var run = supervisor.RunAsync(cts.Token);
+
+            Console.ReadLine();
+
+            cts.Cancel();
+            run.GetAwaiter().GetResult();
+        }
+
+        private static WASocket CreateSocket()
         {
             var config = new SocketConfig()
             {
-                SessionName = "56514245845745060",
+                SessionName = SessionName,
             };
 
             var credsFile = Path.Join(config.CacheRoot, $"creds.json");
@@ -50,19 +78,7 @@ namespace WhatsSocketConsole
                 Keys = keys
             };
 
-            socket = new WASocket(config);
-
-
-            socket.EV.Auth.Update += Auth_Update;
-            socket.EV.Connection.Update += Connection_Update;
-            socket.EV.Message.Upsert += Message_Upsert;
-            socket.EV.MessageHistory.Set += MessageHistory_Set;
-            socket.EV.Presence.Update += Presence_Update;
-
-
-            socket.MakeSocket();
-
-            Console.ReadLine();
+            return new WASocket(config);
         }
 
         private static void Presence_Update(object? sender, PresenceModel e)
@@ -79,6 +95,18 @@ namespace WhatsSocketConsole
         }
 
         private static async void Message_Upsert(object? sender, MessageEventModel e)
+        {
+            try
+            {
+                await HandleMessageUpsert(e);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"error handling message upsert: {ex.Message}");
+            }
+        }
+
+        private static async Task HandleMessageUpsert(MessageEventModel e)
         {
             //offline messages synced
             if (e.Type == MessageEventType.Append)
@@ -245,6 +273,18 @@ namespace WhatsSocketConsole
 
         private static async void Connection_Update(object? sender, ConnectionState e)
         {
+            try
+            {
+                await HandleConnectionUpdate(e);
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"error handling connection update: {ex.Message}");
+            }
+        }
+
+        private static async Task HandleConnectionUpdate(ConnectionState e)
+        {
             var connection = e;
             Debug.WriteLine(JsonSerializer.Serialize(connection));
             if (connection.QR != null)
@@ -257,19 +297,8 @@ namespace WhatsSocketConsole
             }
             if (connection.Connection == WAConnectionState.Close)
             {
-                if (connection.LastDisconnect.Error is Boom boom && boom.Data?.StatusCode != (int)DisconnectReason.LoggedOut)
-                {
-                    try
-                    {
-                        Thread.Sleep(1000);
-                        socket.MakeSocket();
-                    }
-                    catch (Exception)
-                    {
-
-                    }
-                }
-                else
+                // reconnecting is the supervisor's job (new socket per connection)
+                if (connection.LastDisconnect?.Error is Boom boom && boom.Data?.StatusCode == (int)DisconnectReason.LoggedOut)
                 {
                     Console.WriteLine("You are logged out");
                 }

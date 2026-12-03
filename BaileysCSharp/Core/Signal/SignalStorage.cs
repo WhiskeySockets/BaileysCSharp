@@ -2,6 +2,7 @@
 using Google.Protobuf;
 using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Signal.Group;
+using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Utils.Extensions;
 using static BaileysCSharp.Core.Utils.CryptoUtils;
 
@@ -15,6 +16,9 @@ namespace BaileysCSharp.Core.Signal
             Keys = auth.Keys;
             KeySource = keySource ?? RandomSignalKeySource.Instance;
         }
+
+        /// <summary>Optional logger used by the session layer for non-fatal protocol warnings.</summary>
+        public ILogger? Logger { get; set; }
 
         /// <summary>Source of fresh keys (random by default; replace in tests for deterministic vectors).</summary>
         public ISignalKeySource KeySource { get; set; }

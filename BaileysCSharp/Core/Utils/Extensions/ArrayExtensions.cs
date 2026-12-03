@@ -38,18 +38,17 @@ namespace BaileysCSharp.Core.Utils.Extensions
         }
 
 
+        /// <summary>Array.prototype.slice(start, end): negative indices count from the end, out of range indices are clamped.</summary>
         public static T[] Slice<T>(this T[] bytes, int start, int end)
         {
-            if (start < 0)
+            var length = bytes.Length;
+            var from = start < 0 ? Math.Max(length + start, 0) : Math.Min(start, length);
+            var to = end < 0 ? Math.Max(length + end, 0) : Math.Min(end, length);
+            if (to <= from)
             {
-                start = bytes.Length + start;
-                return bytes.Skip(start).Take(end).ToArray();
+                return Array.Empty<T>();
             }
-            if (end < 0)
-            {
-                end = bytes.Length + end;
-            }
-            return bytes.Skip(start).Take(end - start).ToArray();
+            return bytes.AsSpan(from, to - from).ToArray();
         }
 
         public static TResult[] Map<TSource, TResult>(this IEnumerable<TSource> source, Func<TSource, IEnumerable<TResult>> selector)

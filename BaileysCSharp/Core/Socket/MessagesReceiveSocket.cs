@@ -22,12 +22,14 @@ namespace BaileysCSharp.Core.Socket
 {
     public abstract class MessagesReceiveSocket : MessagesSendSocket
     {
-        public new void Dispose()
+        protected override void Dispose(bool disposing)
         {
-            events.Clear();
-            base.Dispose();
-            nodeMutex.Dispose();
-            EV.Connection.Update -= Connection_Update;
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                nodeMutex.Dispose();
+                EV.Connection.Update -= Connection_Update;
+            }
         }
         //public bool SendActiveReceipts;
         public long MaxMsgRetryCount { get; set; } = 5;

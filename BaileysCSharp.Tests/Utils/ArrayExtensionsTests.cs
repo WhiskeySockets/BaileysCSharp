@@ -46,7 +46,7 @@ namespace BaileysCSharp.Tests.Utils
             Assert.That(Ten.Slice(start), Is.EqualTo(expected));
         }
 
-        [Test, Ignore("Known bug: Slice(start<0, end) takes 'end' elements instead of end-(length+start) ones; JS [0..9].slice(-4, 8) is [6,7].")]
+        [Test]
         public void Slice_NegativeStartWithEnd_LikeJavaScript()
         {
             Assert.That(Ten.Slice(-4, 8), Is.EqualTo(new[] { 6, 7 }));

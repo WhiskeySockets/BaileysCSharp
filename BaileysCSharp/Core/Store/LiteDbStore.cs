@@ -511,7 +511,7 @@ namespace BaileysCSharp.Core.Store
             checkPoint?.Dispose();
             checkPoint = new System.Threading.Timer(OnCheckpoint, null, TimeSpan.Zero, TimeSpan.FromSeconds(30));
         }
-        private static System.Threading.Timer checkPoint;
+        private System.Threading.Timer? checkPoint;
         public EventEmitter EV { get; }
         public DefaultLogger Logger { get; }
         public void DisposeDb()

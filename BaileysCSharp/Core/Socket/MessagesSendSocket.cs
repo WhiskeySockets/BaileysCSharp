@@ -27,10 +27,13 @@ namespace BaileysCSharp.Core.Socket
 
     public abstract class MessagesSendSocket : GroupSocket
     {
-        public new void Dispose()
+        protected override void Dispose(bool disposing)
         {
-            userDevicesCache.Dispose();
-            base.Dispose();
+            base.Dispose(disposing);
+            if (disposing)
+            {
+                userDevicesCache.Dispose();
+            }
         }
 
         public MediaConnInfo CurrentMedia { get; set; }

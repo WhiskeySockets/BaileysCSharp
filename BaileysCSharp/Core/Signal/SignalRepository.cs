@@ -12,10 +12,10 @@ namespace BaileysCSharp.Core.Signal
     {
         public void Dispose() {}
         public SignalStorage Storage { get; set; }
-        public SignalRepository(AuthenticationState auth, ISignalKeySource? keySource = null)
+        public SignalRepository(AuthenticationState auth, ISignalKeySource? keySource = null, BaileysCSharp.Core.Logging.ILogger? logger = null)
         {
             Auth = auth;
-            Storage = new SignalStorage(Auth, keySource);
+            Storage = new SignalStorage(Auth, keySource) { Logger = logger };
         }
         public AuthenticationState Auth { get; }
 

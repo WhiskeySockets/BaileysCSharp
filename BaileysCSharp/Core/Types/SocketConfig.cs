@@ -71,7 +71,7 @@ namespace BaileysCSharp.Core.Types
         }
         public SignalRepository MakeSignalRepository(EventEmitter ev)
         {
-            return new SignalRepository(Auth);
+            return new SignalRepository(Auth, null, Logger);
         }
 
         internal LiteDbStore MakeStore(EventEmitter ev, DefaultLogger logger)

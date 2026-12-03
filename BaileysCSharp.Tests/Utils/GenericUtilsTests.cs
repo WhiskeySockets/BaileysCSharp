@@ -121,7 +121,7 @@ namespace BaileysCSharp.Tests.Utils
             Assert.That(((string?)null).ToUInt32(), Is.EqualTo(0u));
         }
 
-        [Test, Ignore("Known bug: StringExtensions.ToUInt64 parses with Convert.ToUInt32 (overflow for values > uint.MaxValue) and throws NullReferenceException for null.")]
+        [Test]
         public void StringToUInt64_HandlesWideValues()
         {
             Assert.That("4294967296".ToUInt64(), Is.EqualTo(4294967296ul));

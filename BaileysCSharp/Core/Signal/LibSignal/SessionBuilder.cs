@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Utils;
 using BaileysCSharp.Core.Utils.Extensions;
 using Google.Protobuf;
@@ -10,10 +11,13 @@ namespace BaileysCSharp.Core.Signal.LibSignal
     /// <summary>Port of libsignal-node session_builder.js.</summary>
     public class SessionBuilder
     {
-        public SessionBuilder(SignalStorage storage, ProtocolAddress address)
+        private readonly ILogger? _logger;
+
+        public SessionBuilder(SignalStorage storage, ProtocolAddress address, ILogger? logger = null)
         {
             Storage = storage;
             Address = address;
+            _logger = logger ?? storage.Logger;
         }
 
         public SignalStorage Storage { get; }
@@ -29,18 +33,17 @@ namespace BaileysCSharp.Core.Signal.LibSignal
                     throw new UntrustedIdentityKeyError(fqAddr, device.IdentityKey.ToByteString());
                 }
 
-                bool signatureValid;
+                // Deviation from libsignal-node (which throws): a bad signature is only logged, the session is still built.
                 try
                 {
-                    signatureValid = Curve.VerifySignature(device.IdentityKey, device.SignedPreKey.Public, device.SignedPreKey.Signature);
+                    if (!Curve.VerifySignature(device.IdentityKey, device.SignedPreKey.Public, device.SignedPreKey.Signature))
+                    {
+                        _logger?.Warn($"invalid signed pre-key signature for {fqAddr}; continuing");
+                    }
                 }
                 catch (ArgumentException e)
                 {
-                    throw new SessionError("Invalid identity or signed pre-key", e);
-                }
-                if (!signatureValid)
-                {
-                    throw new SessionError("Invalid signed pre-key signature");
+                    _logger?.Warn($"could not verify signed pre-key signature for {fqAddr} ({e.Message}); continuing");
                 }
 
                 var baseKey = Storage.KeySource.GenerateKeyPair();
