@@ -18,10 +18,10 @@ namespace BaileysCSharp.Tests.Signal
         public static Party Create(ISignalKeySource? keySource = null)
         {
             var creds = AuthenticationUtils.InitAuthCreds();
-            var keys = new MemoryKeyStore();
+            var keys = new InMemorySignalKeyStore();
             var auth = new AuthenticationState { Creds = creds, Keys = keys };
             var preKey = new PreKeyPair(1, Curve.GenerateKeyPair());
-            keys.Set("1", preKey);
+            keys.SetOneAsync(SignalKeyTypes.PreKey, "1", preKey).AsTask().GetAwaiter().GetResult();
             return new Party { Auth = auth, Storage = new SignalStorage(auth, keySource), PreKey = preKey };
         }
 

@@ -32,13 +32,13 @@ namespace BaileysCSharp.Core.Socket
             base.Dispose(disposing);
             if (disposing)
             {
-                userDevicesCache.Dispose();
             }
         }
 
         public MediaConnInfo CurrentMedia { get; set; }
 
-        MemoryKeyStore userDevicesCache = new MemoryKeyStore();
+        // usync device lists (Baileys userDevicesCache, DEFAULT_CACHE_TTLS.USER_DEVICES = 5 min)
+        private readonly TtlSignalCache userDevicesCache = new TtlSignalCache();
 
         public MessagesSendSocket([NotNull] SocketConfig config) : base(config)
         {
@@ -58,7 +58,8 @@ namespace BaileysCSharp.Core.Socket
                 var user = JidDecode(jid).User;
                 var normalJid = JidNormalizedUser(jid);
 
-                var devices = userDevicesCache.Get<JidWithDevice[]>(user);
+                userDevicesCache.TryGet(user, out var cached);
+                var devices = cached as JidWithDevice[];
                 if (devices != null && devices.Length > 0 && useCache)
                 {
                     deviceResults.AddRange(devices);
@@ -136,7 +137,7 @@ namespace BaileysCSharp.Core.Socket
 
             foreach (var item in deviceMap)
             {
-                userDevicesCache.Set(item.Key, item.Value);
+                userDevicesCache.Set(item.Key, item.Value.ToArray());
             }
 
 
@@ -154,7 +155,7 @@ namespace BaileysCSharp.Core.Socket
             else
             {
                 var addrs = jids.Select(x => new ProtocolAddress(x)).ToList();
-                var sessions = Keys.Get<SessionRecord>(addrs.Select(x => x.ToString()).ToList());
+                var sessions = await Keys.GetAsync(SignalKeyTypes.Session, addrs.Select(x => x.ToString()).ToList());
                 foreach (var jid in jids)
                 {
                     if (!sessions.ContainsKey(new ProtocolAddress(jid).ToString()))
@@ -199,7 +200,7 @@ namespace BaileysCSharp.Core.Socket
                     }
                 });
 
-                ParseAndInjectE2ESessions(result, Repository);
+                await ParseAndInjectE2ESessions(result, Repository);
 
                 didFetchNewSession = true;
             }
@@ -337,19 +338,21 @@ namespace BaileysCSharp.Core.Socket
             }
 
 
-            //Transaction thingy ?
+            // encrypt + sender-key bookkeeping + send happen in one key-store transaction (Baileys relayMessage)
+            await Keys.TransactionAsync(async () =>
+            {
             var mediaType = GetMediaType(message);
             if (isGroup || isStatus) // Group and Status
             {
 
-                var groupData = Store.GetGroup(jid);
+                var groupData = await SocketConfig.CachedGroupMetadata(jid, CancellationToken.None);
                 if (groupData == null)
                 {
                     groupData = await GroupMetaData(jid);
                 }
 
 
-                var senderKeyMap = Keys.Get<SenderKeyMemory>(jid) ?? new SenderKeyMemory();
+                var senderKeyMap = await Keys.GetOneAsync(SignalKeyTypes.SenderKeyMemory, jid) ?? new SenderKeyMemory();
 
                 if (options.Participant == null)
                 {
@@ -370,7 +373,7 @@ namespace BaileysCSharp.Core.Socket
                 var patched = SocketConfig.PatchMessageBeforeSending(message, devices.Select(x => JidEncode(x.User, isLid ? "lid" : "s.whatsapp.net", x.Device)).ToArray());
                 var bytes = EncodeWAMessage(patched);//.ToByteArray();
 
-                var encGroup = Repository.EncryptGroupMessage(destinationJid, meId, bytes);
+                var encGroup = await Repository.EncryptGroupMessageAsync(destinationJid, meId, bytes);
 
 
                 List<string> senderKeyJids = new List<string>();
@@ -405,7 +408,7 @@ namespace BaileysCSharp.Core.Socket
                 {
                     {"mediatype",mediaType }
                 };
-                    var result = CreateParticipantNodes(senderKeyJids.ToArray(), senderKeyMsg, mediaType != null ? mediaTypeAttr : null);
+                    var result = await CreateParticipantNodesAsync(senderKeyJids.ToArray(), senderKeyMsg, mediaType != null ? mediaTypeAttr : null);
                     shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || result.ShouldIncludeDeviceIdentity;
 
                     participants.AddRange(result.Nodes);
@@ -425,7 +428,7 @@ namespace BaileysCSharp.Core.Socket
 
                 });
 
-                Keys.Set(jid, senderKeyMap);
+                await Keys.SetOneAsync(SignalKeyTypes.SenderKeyMemory, jid, senderKeyMap);
             }
             else if (isNewsletter)
             {
@@ -489,8 +492,8 @@ namespace BaileysCSharp.Core.Socket
 
 
                 //TODO Add Media Type
-                var meNode = CreateParticipantNodes(meJids.ToArray(), meMsg, mediaType != null ? mediaTypeAttr : null);
-                var otherNode = CreateParticipantNodes(otherJids.ToArray(), message, mediaType != null ? mediaTypeAttr : null);
+                var meNode = await CreateParticipantNodesAsync(meJids.ToArray(), meMsg, mediaType != null ? mediaTypeAttr : null);
+                var otherNode = await CreateParticipantNodesAsync(otherJids.ToArray(), message, mediaType != null ? mediaTypeAttr : null);
 
                 participants.AddRange(meNode.Nodes);
                 participants.AddRange(otherNode.Nodes);
@@ -567,6 +570,7 @@ namespace BaileysCSharp.Core.Socket
             Logger.Debug(new { msgId = options.MessageID }, $"sending message to ${participants.Count} devices");
 
             SendNode(stanza);
+            }, meId);
         }
 
         private byte[] EncodeNewsletterMessage(Message patched)
@@ -574,7 +578,7 @@ namespace BaileysCSharp.Core.Socket
             return patched.ToByteArray();
         }
 
-        public ParticipantNode CreateParticipantNodes(string[] jids, Message message, Dictionary<string, string>? attrs)
+        public async Task<ParticipantNode> CreateParticipantNodesAsync(string[] jids, Message message, Dictionary<string, string>? attrs)
         {
             ParticipantNode result = new ParticipantNode();
             var patched = SocketConfig.PatchMessageBeforeSending(message, jids);
@@ -585,7 +589,7 @@ namespace BaileysCSharp.Core.Socket
 
             foreach (var jid in jids)
             {
-                var enc = Repository.EncryptMessage(jid, bytes);
+                var enc = await Repository.EncryptMessageAsync(jid, bytes);
                 if (enc.Type == "pkmsg")
                 {
                     result.ShouldIncludeDeviceIdentity = true;

@@ -11,6 +11,7 @@ using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Socket;
 using BaileysCSharp.Core.Store;
+using BaileysCSharp.Core.Types.Groups;
 
 namespace BaileysCSharp.Core.Types
 {
@@ -47,7 +48,23 @@ namespace BaileysCSharp.Core.Types
         public bool FireInitQueries { get; set; }
         public DefaultLogger Logger { get; set; }
         public bool Mobile => false;//For Now only multi device api
+        /// <summary>Creds and key store. The socket wraps the key store itself (cache + transactions, like Baileys); it stays owned by the caller.</summary>
         public AuthenticationState Auth { get; set; }
+
+        /// <summary>
+        /// Baileys <c>getMessage</c>: returns a message that was sent earlier, used to resend it on retry requests / acks that report
+        /// missing devices. The default finds nothing (retries of messages then cannot be answered).
+        /// </summary>
+        public Func<MessageKey, CancellationToken, Task<Message?>> GetMessage { get; set; } = (_, _) => Task.FromResult<Message?>(null);
+
+        /// <summary>
+        /// Baileys <c>cachedGroupMetadata</c>: returns cached group metadata so group sends avoid a metadata query. The default finds nothing
+        /// (the metadata is then queried from the server).
+        /// </summary>
+        public Func<string, CancellationToken, Task<GroupMetadataModel?>> CachedGroupMetadata { get; set; } = (_, _) => Task.FromResult<GroupMetadataModel?>(null);
+
+        /// <summary>Optional reader of application state, see <see cref="ISocketStateReader"/>. Null means none.</summary>
+        public ISocketStateReader? StateReader { get; set; }
         public bool SyncFullHistory { get; set; }
 
         public AppStateMacVerification AppStateMacVerification { get; set; }
@@ -69,14 +86,9 @@ namespace BaileysCSharp.Core.Types
                 return Path.GetDirectoryName(typeof(BaseSocket).Assembly.Location);
             }
         }
-        public SignalRepository MakeSignalRepository(EventEmitter ev)
+        public SignalRepository MakeSignalRepository(AuthenticationState auth, BaileysCSharp.Core.Logging.ILogger? logger = null)
         {
-            return new SignalRepository(Auth, null, Logger);
-        }
-
-        internal LiteDbStore MakeStore(EventEmitter ev, DefaultLogger logger)
-        {
-            return new LiteDbStore(CacheRoot, ev, logger);
+            return new SignalRepository(auth, null, logger ?? Logger);
         }
 
         internal Message PatchMessageBeforeSending(Message message, string[] jids)
@@ -84,6 +96,10 @@ namespace BaileysCSharp.Core.Types
             return message;
         }
 
+        /// <summary>
+        /// <c>&lt;assembly dir&gt;/&lt;SessionName&gt;</c>, created on first access. Not used by the library any more: the auth folder is whatever the
+        /// application passes to <see cref="MultiFileAuthState.OpenAsync"/>, and the LiteDB store location is chosen by the application.
+        /// </summary>
         public string CacheRoot
         {
             get

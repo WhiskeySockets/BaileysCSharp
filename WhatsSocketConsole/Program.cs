@@ -7,6 +7,7 @@ using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Socket;
+using BaileysCSharp.Core.Store;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Types.Messages;
@@ -28,8 +29,18 @@ namespace WhatsSocketConsole
 
         private const string SessionName = "56514245845745060";
 
+        // Opened once in Main: the auth folder is converted from the old layout on first open (a backup is taken first),
+        // and the same creds/keys/store are shared by every socket the supervisor creates.
+        static MultiFileAuthState authState = null!;
+        static LiteDbStore store = null!;
+
         static void Main(string[] args)
         {
+            var folder = Path.Combine(AppContext.BaseDirectory, SessionName);
+            var logger = new DefaultLogger { Level = LogLevel.Raw };
+            authState = MultiFileAuthState.OpenAsync(folder, logger).GetAwaiter().GetResult();
+            store = new LiteDbStore(folder, logger);
+
             // A WASocket is single-use: the supervisor creates a new one for every connection (creds.json is re-read each time,
             // so the credentials written after pairing are picked up by the automatic restart) and reconnects with backoff.
             var supervisor = new WASocketSupervisor(CreateSocket);
@@ -37,7 +48,8 @@ namespace WhatsSocketConsole
             {
                 // handlers belong to this socket only; they do not accumulate across reconnects
                 socket = socketCreated;
-                socketCreated.EV.Auth.Update += Auth_Update;
+                authState.AttachTo(socketCreated.EV); // saves creds.json on every creds update
+                store.Bind(socketCreated.EV);
                 socketCreated.EV.Connection.Update += Connection_Update;
                 socketCreated.EV.Message.Upsert += Message_Upsert;
                 socketCreated.EV.MessageHistory.Set += MessageHistory_Set;
@@ -52,6 +64,9 @@ namespace WhatsSocketConsole
 
             cts.Cancel();
             run.GetAwaiter().GetResult();
+
+            authState.DisposeAsync().AsTask().GetAwaiter().GetResult(); // flushes the last creds update
+            store.Dispose();
         }
 
         private static WASocket CreateSocket()
@@ -59,23 +74,11 @@ namespace WhatsSocketConsole
             var config = new SocketConfig()
             {
                 SessionName = SessionName,
-            };
-
-            var credsFile = Path.Join(config.CacheRoot, $"creds.json");
-            AuthenticationCreds? authentication = null;
-            if (File.Exists(credsFile))
-            {
-                authentication = AuthenticationCreds.Deserialize(File.ReadAllText(credsFile));
-            }
-            authentication = authentication ?? AuthenticationUtils.InitAuthCreds();
-
-            SignalKeyStore keys = new FileKeyStore(config.CacheRoot);
-
-            config.Logger.Level = LogLevel.Raw;
-            config.Auth = new AuthenticationState()
-            {
-                Creds = authentication,
-                Keys = keys
+                Logger = new DefaultLogger { Level = LogLevel.Raw },
+                Auth = authState.State,
+                GetMessage = (key, ct) => store.GetMessageAsync(key, ct),
+                CachedGroupMetadata = (jid, ct) => store.GetGroupMetadataAsync(jid, ct),
+                StateReader = store,
             };
 
             return new WASocket(config);
@@ -414,24 +417,6 @@ namespace WhatsSocketConsole
 
             }
         }
-
-        private static void Auth_Update(object? sender, AuthenticationCreds e)
-        {
-            lock (locker)
-            {
-                var credsFile = Path.Join(socket.SocketConfig.CacheRoot, $"creds.json");
-                var json = AuthenticationCreds.Serialize(e);
-                File.WriteAllText(credsFile, json);
-            }
-        }
-
-
-
-
-
-
-
-
 
     }
 }

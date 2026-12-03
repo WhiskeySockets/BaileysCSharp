@@ -8,6 +8,10 @@ using static BaileysCSharp.Core.Utils.CryptoUtils;
 
 namespace BaileysCSharp.Core.Signal
 {
+    /// <summary>
+    /// Adapter between the libsignal-style session/group layer and the creds + <see cref="ISignalKeyStore"/>
+    /// (Baileys <c>Signal/libsignal.ts</c> <c>SignalStorage</c>).
+    /// </summary>
     public class SignalStorage
     {
         public SignalStorage(AuthenticationState auth, ISignalKeySource? keySource = null)
@@ -27,7 +31,7 @@ namespace BaileysCSharp.Core.Signal
         public AddressQueue Queue { get; } = new AddressQueue();
 
         public AuthenticationCreds Creds { get; set; }
-        public SignalKeyStore Keys { get; set; }
+        public ISignalKeyStore Keys { get; set; }
 
 
         public bool IsTrustedIdentity(string fqAddr, ByteString identityKey)
@@ -50,43 +54,48 @@ namespace BaileysCSharp.Core.Signal
             };
         }
 
-        internal KeyPair LoadPreKey(uint preKeyId)
+        internal async Task<KeyPair?> LoadPreKeyAsync(uint preKeyId)
         {
-            var result = Keys.Get<PreKeyPair>(preKeyId.ToString());
-            if (result == null)
-                return null;
-            return result;
+            return await Keys.GetOneAsync(SignalKeyTypes.PreKey, preKeyId.ToString()).ConfigureAwait(false);
         }
 
-        internal void RemovePreKey(uint preKeyId)
+        internal Task RemovePreKeyAsync(uint preKeyId)
         {
-            Keys.Set<PreKeyPair>(preKeyId.ToString(), null);
+            return Keys.SetOneAsync(SignalKeyTypes.PreKey, preKeyId.ToString(), null).AsTask();
         }
 
-        internal void StoreSenderKey(string senderName, SenderKeyRecord senderMsg)
+        /// <summary>Stores the record as Baileys does: the UTF-8 JSON of the serialized record, as bytes.</summary>
+        internal Task StoreSenderKeyAsync(string senderName, SenderKeyRecord senderMsg)
         {
-            Keys.Set(senderName, senderMsg);
-            //SenderKeys.StoreSenderKey(senderName, senderMsg);
+            return Keys.SetOneAsync(SignalKeyTypes.SenderKey, senderName, senderMsg.SerializeToBytes()).AsTask();
         }
 
-        internal SenderKeyRecord LoadSenderKey(string senderName)
+        internal async Task<SenderKeyRecord> LoadSenderKeyAsync(string senderName)
         {
-            return Keys.Get<SenderKeyRecord>(senderName) ?? new SenderKeyRecord();
+            var bytes = await Keys.GetOneAsync(SignalKeyTypes.SenderKey, senderName).ConfigureAwait(false);
+            return bytes == null ? new SenderKeyRecord() : SenderKeyRecord.Deserialize(bytes);
         }
 
-        internal bool HasSenderKey(string senderName)
+        /// <summary>The stored record, or null when no sender key exists (unlike <see cref="LoadSenderKeyAsync"/>, which yields an empty record).</summary>
+        internal async Task<SenderKeyRecord?> LoadSenderKeyIfExistsAsync(string senderName)
         {
-            return Keys.Get<SenderKeyRecord>(senderName) != null;
+            var bytes = await Keys.GetOneAsync(SignalKeyTypes.SenderKey, senderName).ConfigureAwait(false);
+            return bytes == null ? null : SenderKeyRecord.Deserialize(bytes);
         }
 
-        internal SessionRecord? LoadSession(ProtocolAddress address)
+        internal async Task<bool> HasSenderKeyAsync(string senderName)
         {
-            return Keys.Get<SessionRecord>(address.ToString());
+            return await Keys.GetOneAsync(SignalKeyTypes.SenderKey, senderName).ConfigureAwait(false) != null;
         }
 
-        internal void StoreSession(ProtocolAddress address, SessionRecord record)
+        internal async Task<SessionRecord?> LoadSessionAsync(ProtocolAddress address)
         {
-            Keys.Set(address.ToString(), record);
+            return await Keys.GetOneAsync(SignalKeyTypes.Session, address.ToString()).ConfigureAwait(false);
+        }
+
+        internal Task StoreSessionAsync(ProtocolAddress address, SessionRecord record)
+        {
+            return Keys.SetOneAsync(SignalKeyTypes.Session, address.ToString(), record).AsTask();
         }
 
         internal uint GetOurRegistrationId()

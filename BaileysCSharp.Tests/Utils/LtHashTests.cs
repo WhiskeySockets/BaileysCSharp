@@ -119,35 +119,35 @@ namespace BaileysCSharp.Tests.Utils
         [Test]
         public void Generator_Set_RecordsValueAndAddsItToTheHash()
         {
-            var state = new AppStateSyncVersion();
+            var state = new LTHashState();
             var gen = new HashGenerator(state);
 
             gen.Mix(Index("idx1"), Value("v1"), Set);
             var result = gen.Finish();
 
-            Assert.That(result.IndexValueMap[IndexKey("idx1")], Is.EqualTo(Value("v1")));
+            Assert.That(result.IndexValueMap[IndexKey("idx1")].ValueMac, Is.EqualTo(Value("v1")));
             Assert.That(result.Hash, Is.EqualTo(Expand(Value("v1"))));
         }
 
         [Test]
         public void Generator_SetOverExistingIndex_SubtractsThePreviousValue()
         {
-            var state = new AppStateSyncVersion();
-            state.IndexValueMap[IndexKey("idx1")] = Value("old");
+            var state = new LTHashState();
+            state.IndexValueMap[IndexKey("idx1")] = new LTHashIndexValue { ValueMac = Value("old") };
             var gen = new HashGenerator(state);
 
             gen.Mix(Index("idx1"), Value("new"), Set);
             var result = gen.Finish();
 
-            Assert.That(result.IndexValueMap[IndexKey("idx1")], Is.EqualTo(Value("new")));
+            Assert.That(result.IndexValueMap[IndexKey("idx1")].ValueMac, Is.EqualTo(Value("new")));
             Assert.That(result.Hash, Is.EqualTo(Sub(Expand(Value("new")), Value("old"))));
         }
 
         [Test]
         public void Generator_RemoveWithPreviousOp_DropsTheIndexAndSubtracts()
         {
-            var state = new AppStateSyncVersion();
-            state.IndexValueMap[IndexKey("idx1")] = Value("old-v1");
+            var state = new LTHashState();
+            state.IndexValueMap[IndexKey("idx1")] = new LTHashIndexValue { ValueMac = Value("old-v1") };
             var gen = new HashGenerator(state);
 
             gen.Mix(Index("idx1"), Value("v1"), Remove);
@@ -160,8 +160,8 @@ namespace BaileysCSharp.Tests.Utils
         [Test]
         public void Generator_MixOfSetRemoveAndExisting()
         {
-            var state = new AppStateSyncVersion();
-            state.IndexValueMap[IndexKey("existing")] = Value("old");
+            var state = new LTHashState();
+            state.IndexValueMap[IndexKey("existing")] = new LTHashIndexValue { ValueMac = Value("old") };
             var gen = new HashGenerator(state);
 
             gen.Mix(Index("new-entry"), Value("new"), Set);
@@ -175,19 +175,19 @@ namespace BaileysCSharp.Tests.Utils
         [Test, Ignore("Known bug: HashGenerator.Mix throws Boom for REMOVE without a previous op. Baileys (matching WA Web) skips it, because the resulting LTHash mismatch is handled by the MAC validation / snapshot recovery layer.")]
         public void Generator_RemoveWithoutPreviousOp_DoesNotThrowAndContinues()
         {
-            var gen = new HashGenerator(new AppStateSyncVersion());
+            var gen = new HashGenerator(new LTHashState());
             Assert.That(() => { gen.Mix(Index("idx1"), Value("v1"), Remove); }, Throws.Nothing);
             gen.Mix(Index("idx2"), Value("v2"), Set);
             var result = gen.Finish();
             Assert.That(result.IndexValueMap.ContainsKey(IndexKey("idx1")), Is.False);
-            Assert.That(result.IndexValueMap[IndexKey("idx2")], Is.EqualTo(Value("v2")));
+            Assert.That(result.IndexValueMap[IndexKey("idx2")].ValueMac, Is.EqualTo(Value("v2")));
         }
 
         [Test, Ignore("Known bug: HashGenerator.Finish starts from an all-zero buffer instead of the initial state's hash (Baileys: subtractThenAdd(state.hash, ...)), so applying a patch on top of a non-empty state yields a wrong LTHash.")]
         public void Generator_Finish_StartsFromTheInitialStateHash()
         {
             var initial = Pattern(128, 5);
-            var state = new AppStateSyncVersion { Hash = initial };
+            var state = new LTHashState { Hash = initial };
             var gen = new HashGenerator(state);
 
             gen.Mix(Index("idx1"), Value("v1"), Set);

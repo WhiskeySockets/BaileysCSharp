@@ -13,64 +13,98 @@ using static BaileysCSharp.Core.Utils.JidUtils;
 
 namespace BaileysCSharp.Core.Store
 {
-    public class LiteDbStore : IDisposable
+    /// <summary>
+    /// Optional LiteDB cache of chats, contacts, messages and group metadata, fed from the socket's events. The socket does not need it:
+    /// wire it up with <see cref="Bind(EventEmitter)"/> and, for retries and group sends, <c>SocketConfig.GetMessage</c> /
+    /// <c>CachedGroupMetadata</c> (<see cref="GetMessageAsync"/>, <see cref="GetGroupMetadataAsync"/>) and <c>SocketConfig.StateReader</c>.
+    /// One store instance can be bound to successive sockets (for example by a supervisor); it is owned and disposed by the application.
+    /// </summary>
+    public class LiteDbStore : ISocketStateReader, IDisposable
     {
-        
+        public const string DatabaseFileName = "store.db";
 
-        private static object locker = new object();
-        LiteDB.LiteDatabase database;
+        private readonly object locker = new();
+        private readonly LiteDatabase database;
 
-        LiteDbCollection<ChatModel> chats;
-        LiteDbCollection<MessageModel> messages;
-        LiteDbCollection<ContactModel> contacts;
-        LiteDbCollection<GroupMetadataModel> groupMetaData;
+        private readonly LiteDbCollection<ChatModel> chats;
+        private readonly LiteDbCollection<MessageModel> messages;
+        private readonly LiteDbCollection<ContactModel> contacts;
+        private readonly LiteDbCollection<GroupMetadataModel> groupMetaData;
 
-        Dictionary<string, List<WebMessageInfo>> messageList;
+        private IDisposable? binding;
+        private bool changes = true;
+        private System.Threading.Timer? checkPoint;
+        private bool disposed;
+
         public ConnectionState State { get; set; }
+        public EventEmitter? EV { get; private set; }
+        public ILogger Logger { get; }
 
-        public LiteDbStore(string root, EventEmitter ev, DefaultLogger logger)
+        /// <param name="folder">Folder that holds <c>store.db</c>; created when missing.</param>
+        public LiteDbStore(string folder, ILogger? logger = null)
         {
             State = new ConnectionState();
-            EV = ev;
-            Logger = logger;
-            database = new LiteDatabase($"{root}\\store.db");
+            Logger = logger ?? new DefaultLogger();
+            Directory.CreateDirectory(folder);
+            database = new LiteDatabase(new ConnectionString { Filename = Path.Combine(folder, DatabaseFileName) });
 
             chats = new LiteDbCollection<ChatModel>(database);
             contacts = new LiteDbCollection<ContactModel>(database);
             messages = new LiteDbCollection<MessageModel>(database);
             groupMetaData = new LiteDbCollection<GroupMetadataModel>(database);
 
-            EV.MessageHistory.Set += MessageHistory_Set;
-
-            EV.Connection.Update += Connection_Update;
-
-
-            EV.Contacts.Update += Contacts_Update;
-            EV.Contacts.Upsert += Contacts_Upsert;
-
-            EV.Message.Upsert += Message_Upsert;
-            EV.Message.Update += Message_Update;
-            EV.Message.Delete += Message_Delete;
-            EV.Receipt.Upsert += Receipt_Upsert;
-
-
-            EV.Chats.Upsert += Chats_Upsert;
-            EV.Chats.Update += Chats_Update;
-            EV.Chats.Delete += Chats_Delete;
-
-
-            EV.Group.Update += Group_Update;
-            EV.Group.Upsert += Group_Upsert;
-
-            EV.GroupParticipant.Update += GroupParticipant_Update;
-
-            //EV.OnMessagesMediaUpdate += EV_OnMessagesMediaUpdate;
-            //EV.OnBlockListUpdate += EV_OnBlockListUpdate;
-
-
-            messageList = messages.Where(x => x.RemoteJid != null).GroupBy(x => x.RemoteJid).ToDictionary(x => x.Key, x => x.Select(y => y.ToMessageInfo()).ToList());
             StartTimer();
-            //Timer checkPoint = new Timer(OnCheckpoint, null, TimeSpan.Zero, TimeSpan.FromSeconds(30));
+        }
+
+        /// <summary>Subscribes the store to the emitter's events. Disposing the result (or binding another emitter) unsubscribes.</summary>
+        public IDisposable Bind(EventEmitter ev)
+        {
+            lock (locker)
+            {
+                binding?.Dispose();
+                EV = ev;
+
+                ev.MessageHistory.Set += MessageHistory_Set;
+                ev.Connection.Update += Connection_Update;
+                ev.Contacts.Update += Contacts_Update;
+                ev.Contacts.Upsert += Contacts_Upsert;
+                ev.Message.Upsert += Message_Upsert;
+                ev.Message.Update += Message_Update;
+                ev.Message.Delete += Message_Delete;
+                ev.Receipt.Upsert += Receipt_Upsert;
+                ev.Chats.Upsert += Chats_Upsert;
+                ev.Chats.Update += Chats_Update;
+                ev.Chats.Delete += Chats_Delete;
+                ev.Group.Update += Group_Update;
+                ev.Group.Upsert += Group_Upsert;
+                ev.GroupParticipant.Update += GroupParticipant_Update;
+
+                var current = binding = new Subscription(() =>
+                {
+                    ev.MessageHistory.Set -= MessageHistory_Set;
+                    ev.Connection.Update -= Connection_Update;
+                    ev.Contacts.Update -= Contacts_Update;
+                    ev.Contacts.Upsert -= Contacts_Upsert;
+                    ev.Message.Upsert -= Message_Upsert;
+                    ev.Message.Update -= Message_Update;
+                    ev.Message.Delete -= Message_Delete;
+                    ev.Receipt.Upsert -= Receipt_Upsert;
+                    ev.Chats.Upsert -= Chats_Upsert;
+                    ev.Chats.Update -= Chats_Update;
+                    ev.Chats.Delete -= Chats_Delete;
+                    ev.Group.Update -= Group_Update;
+                    ev.Group.Upsert -= Group_Upsert;
+                    ev.GroupParticipant.Update -= GroupParticipant_Update;
+                    lock (locker) { if (ReferenceEquals(EV, ev)) EV = null; }
+                });
+                return current;
+            }
+        }
+
+        private sealed class Subscription(Action detach) : IDisposable
+        {
+            private Action? detach = detach;
+            public void Dispose() => Interlocked.Exchange(ref detach, null)?.Invoke();
         }
 
         public void Destroy()
@@ -80,25 +114,64 @@ namespace BaileysCSharp.Core.Store
 
         private void GroupParticipant_Update(object? sender, GroupParticipantUpdateModel e)
         {
-            //TODO:
+            lock (locker)
+            {
+                var group = groupMetaData.FindByID(e.Jid);
+                if (group == null) return;
+
+                var participants = (group.Participants ?? []).ToList();
+                var existing = participants.FirstOrDefault(x => x.ID == e.Participant);
+                switch (e.Action)
+                {
+                    case "add":
+                        if (existing == null) participants.Add(new GroupParticipantModel { ID = e.Participant });
+                        break;
+                    case "remove":
+                        if (existing != null) participants.Remove(existing);
+                        break;
+                    case "promote":
+                        if (existing != null) existing.ParticipantType = "admin";
+                        break;
+                    case "demote":
+                        if (existing != null) existing.ParticipantType = null;
+                        break;
+                    default:
+                        return;
+                }
+                group.Participants = participants.ToArray();
+                group.Size = (ulong)participants.Count;
+                groupMetaData.Upsert([group]);
+            }
         }
 
         private void Group_Upsert(object? sender, GroupMetadataModel e)
         {
             lock (locker)
             {
-                groupMetaData.Add(e);
+                groupMetaData.Upsert([e]);
             }
         }
 
         private void Group_Update(object? sender, GroupMetadataModel e)
         {
-            //TODO:
+            lock (locker)
+            {
+                // updates carry the full group object (see ProcessMessageUtil), so the stored one is replaced
+                groupMetaData.Upsert([e]);
+            }
         }
 
         private void Chats_Delete(object? sender, ChatModel[] e)
         {
-            //TODO
+            lock (locker)
+            {
+                changes = true;
+                foreach (var deleted in e)
+                {
+                    var existing = chats.FindByID(deleted.ID);
+                    if (existing != null) chats.Delete(existing);
+                }
+            }
         }
 
         private void Chats_Update(object? sender, ChatModel[] e)
@@ -131,72 +204,82 @@ namespace BaileysCSharp.Core.Store
         {
             List<MessageReceipt> updates = new List<MessageReceipt>();
 
-            foreach (var item in e)
+            lock (locker)
             {
-                var msg = GetMessage(item.MessageID);
-                if (msg != null)
+                foreach (var item in e)
                 {
-                    msg.Receipts = msg.Receipts ?? new List<MessageReceipt>();
-
-                    var info = msg.ToMessageInfo();
-
-                    var receipt = info.UserReceipt.FirstOrDefault(x => x.UserJid == item.RemoteJid);
-                    if (receipt == null)
+                    var msg = GetMessage(item.MessageID);
+                    if (msg != null)
                     {
-                        receipt = new UserReceipt()
+                        msg.Receipts = msg.Receipts ?? new List<MessageReceipt>();
+
+                        var info = msg.ToMessageInfo();
+
+                        var receipt = info.UserReceipt.FirstOrDefault(x => x.UserJid == item.RemoteJid);
+                        if (receipt == null)
                         {
-                            UserJid = item.RemoteJid
-                        };
-                        info.UserReceipt.Add(receipt);
-                    }
-
-                    switch (item.Status)
-                    {
-                        case WebMessageInfo.Types.Status.ServerAck:
-                        case WebMessageInfo.Types.Status.DeliveryAck:
-                            if (!receipt.HasReceiptTimestamp)
+                            receipt = new UserReceipt()
                             {
-                                receipt.ReceiptTimestamp = item.Time;
-                            }
-                            break;
-                        case WebMessageInfo.Types.Status.Read:
-                            receipt.ReadTimestamp = item.Time;
-                            break;
-                        case WebMessageInfo.Types.Status.Played:
-                            receipt.PlayedTimestamp = item.Time;
-                            break;
-                        default:
-                            break;
-                    }
+                                UserJid = item.RemoteJid
+                            };
+                            info.UserReceipt.Add(receipt);
+                        }
 
-                    var jid = JidEncode(JidDecode(item.RemoteJid)?.User ?? "", "s.whatsapp.net");
-
-                    if (!msg.Receipts.Any(x => x.RemoteJid == jid && x.Status == item.Status))
-                    {
-                        var recpt = new MessageReceipt()
+                        switch (item.Status)
                         {
-                            MessageID = item.MessageID,
-                            RemoteJid = jid,
-                            Status = item.Status,
-                            Time = item.Time,
-                        };
-                        updates.Add(recpt);
-                        msg.Receipts.Add(recpt);
+                            case WebMessageInfo.Types.Status.ServerAck:
+                            case WebMessageInfo.Types.Status.DeliveryAck:
+                                if (!receipt.HasReceiptTimestamp)
+                                {
+                                    receipt.ReceiptTimestamp = item.Time;
+                                }
+                                break;
+                            case WebMessageInfo.Types.Status.Read:
+                                receipt.ReadTimestamp = item.Time;
+                                break;
+                            case WebMessageInfo.Types.Status.Played:
+                                receipt.PlayedTimestamp = item.Time;
+                                break;
+                            default:
+                                break;
+                        }
+
+                        var jid = JidEncode(JidDecode(item.RemoteJid)?.User ?? "", "s.whatsapp.net");
+
+                        if (!msg.Receipts.Any(x => x.RemoteJid == jid && x.Status == item.Status))
+                        {
+                            var recpt = new MessageReceipt()
+                            {
+                                MessageID = item.MessageID,
+                                RemoteJid = jid,
+                                Status = item.Status,
+                                Time = item.Time,
+                            };
+                            updates.Add(recpt);
+                            msg.Receipts.Add(recpt);
+                        }
+
+                        msg.Message = info.ToByteArray();
+
+                        messages.Update(msg);
                     }
-
-                    msg.Message = info.ToByteArray();
-
-                    messages.Update(msg);
                 }
             }
 
             if (updates.Count > 0)
-                EV.Emit(EmitType.Update, updates.ToArray());
+                EV?.Emit(EmitType.Update, updates.ToArray());
         }
 
         private void Message_Delete(object? sender, WebMessageInfo[] e)
         {
-            //TODO
+            lock (locker)
+            {
+                foreach (var item in e)
+                {
+                    var existing = item.Key?.Id == null ? null : messages.FindByID(item.Key.Id);
+                    if (existing != null) messages.Delete(existing);
+                }
+            }
         }
 
         private void Message_Update(object? sender, WebMessageInfo[] e)
@@ -212,12 +295,12 @@ namespace BaileysCSharp.Core.Store
                         messages.Update(msg);
                     }
                 }
-                //TODO
             }
         }
 
         private void Message_Upsert(object? sender, MessageEventModel e)
         {
+            var emits = new List<Action>();
             lock (locker)
             {
                 var item = e;
@@ -228,29 +311,24 @@ namespace BaileysCSharp.Core.Store
                         foreach (var msg in item.Messages)
                         {
                             var jid = JidUtils.JidNormalizedUser(msg.Key.RemoteJid);
-                            if (!messageList.TryGetValue(jid, out var list))
-                            {
-                                messageList[jid] = list = [];
-                            }
-                            list.Add(msg);
-                            messages.Add(new MessageModel(msg));
+                            messages.Upsert([new MessageModel(msg)]);
 
                             var chat = GetChat(jid);
                             if (chat != null)
                             {
                                 chat.UnreadCount++;
                                 chat.ConversationTimestamp = msg.MessageTimestamp;
-                                EV.Emit(EmitType.Update, chat);
+                                emits.Add(() => EV?.Emit(EmitType.Update, chat));
                             }
                             else
                             {
-                                chat = new ChatModel()
+                                var created = new ChatModel()
                                 {
                                     ID = jid,
                                     ConversationTimestamp = msg.MessageTimestamp,
                                     UnreadCount = 1
                                 };
-                                EV.Emit(EmitType.Upsert, chat);
+                                emits.Add(() => EV?.Emit(EmitType.Upsert, created));
                             }
 
                         }
@@ -259,11 +337,16 @@ namespace BaileysCSharp.Core.Store
                         break;
                 }
             }
+            // emitted outside the lock: handlers (including this store's own) take it again
+            foreach (var emit in emits) emit();
         }
 
         private void Contacts_Upsert(object? sender, ContactModel[] e)
         {
-            ContactsUpsert(e.ToList());
+            lock (locker)
+            {
+                ContactsUpsert(e.ToList(), replaceExisting: true);
+            }
         }
 
         private void Contacts_Update(object? sender, ContactModel[] e)
@@ -313,7 +396,7 @@ namespace BaileysCSharp.Core.Store
                     var chatsAdded = chats.InsertIfAbsent(item.Chats);
                     Logger.Debug(new { chatsAdded = chatsAdded.Select(x => x.ID) }, "synced chats");
 
-                    var oldContacts = ContactsUpsert(item.Contacts);
+                    var oldContacts = ContactsUpsert(item.Contacts, replaceExisting: false);
                     if (item.IsLatest)
                     {
                         foreach (var contact in oldContacts)
@@ -327,15 +410,7 @@ namespace BaileysCSharp.Core.Store
                     var newMessages = new List<MessageModel>();
                     foreach (var msg in item.Messages)
                     {
-                        var storeMessage = new MessageModel(msg);
-                        var jid = msg.Key.RemoteJid;
-                        if (!messageList.TryGetValue(jid, out var list))
-                        {
-                            messageList[jid] = list = [];
-                        }
-                        list.Insert(0, msg);
-                        newMessages.Add(storeMessage);
-
+                        newMessages.Add(new MessageModel(msg));
                     }
                     messages.InsertIfAbsent(newMessages);
 
@@ -344,82 +419,7 @@ namespace BaileysCSharp.Core.Store
             }
         }
 
-        private void MessageReceipt_Multi(MessageReceipt[] args)
-        {
-            List<MessageReceipt> updates = new List<MessageReceipt>();
-
-            foreach (var item in args)
-            {
-                var msg = GetMessage(item.MessageID);
-                if (msg != null)
-                {
-                    msg.Receipts = msg.Receipts ?? new List<MessageReceipt>();
-
-                    var info = msg.ToMessageInfo();
-
-                    var receipt = info.UserReceipt.FirstOrDefault(x => x.UserJid == item.RemoteJid);
-                    if (receipt == null)
-                    {
-                        receipt = new UserReceipt()
-                        {
-                            UserJid = item.RemoteJid
-                        };
-                        info.UserReceipt.Add(receipt);
-                    }
-
-                    switch (item.Status)
-                    {
-                        case WebMessageInfo.Types.Status.ServerAck:
-                        case WebMessageInfo.Types.Status.DeliveryAck:
-                            if (!receipt.HasReceiptTimestamp)
-                            {
-                                receipt.ReceiptTimestamp = item.Time;
-                            }
-                            break;
-                        case WebMessageInfo.Types.Status.Read:
-                            receipt.ReadTimestamp = item.Time;
-                            break;
-                        case WebMessageInfo.Types.Status.Played:
-                            receipt.PlayedTimestamp = item.Time;
-                            break;
-                        default:
-                            break;
-                    }
-
-                    var jid = JidEncode(JidDecode(item.RemoteJid)?.User ?? "", "s.whatsapp.net");
-
-                    if (!msg.Receipts.Any(x => x.RemoteJid == jid && x.Status == item.Status))
-                    {
-                        var recpt = new MessageReceipt()
-                        {
-                            MessageID = item.MessageID,
-                            RemoteJid = jid,
-                            Status = item.Status,
-                            Time = item.Time,
-                        };
-                        updates.Add(recpt);
-                        msg.Receipts.Add(recpt);
-                    }
-
-                    msg.Message = info.ToByteArray();
-
-                    messages.Update(msg);
-                }
-            }
-
-            if (updates.Count > 0)
-                EV.Emit(EmitType.Update, updates.ToArray());
-        }
-
-        private void GroupUpsertEvent_Emit(GroupMetadataModel[] args)
-        {
-            lock (locker)
-            {
-                groupMetaData.InsertBulk(args);
-            }
-        }
-
-        private ContactModel[] ContactsUpsert(List<ContactModel> newContacts)
+        private ContactModel[] ContactsUpsert(List<ContactModel> newContacts, bool replaceExisting)
         {
             var oldContacts = newContacts.ToList();
             List<ContactModel> toAdd = new List<ContactModel>();
@@ -431,35 +431,46 @@ namespace BaileysCSharp.Core.Store
                 }
                 oldContacts.Remove(item);
             }
-            contacts.InsertBulk(toAdd);
+            if (replaceExisting)
+                contacts.Upsert(toAdd);
+            else
+                contacts.InsertBulk(toAdd);
             return oldContacts.ToArray();
         }
 
-        private void MessageDelete_Emit(MessageUpdate[] args)
-        {
-            ///TODO
-        }
-
-        bool changes = true;
         private void OnCheckpoint(object? state)
         {
             lock (locker)
             {
-                if (changes)
+                if (changes && !disposed)
                 {
                     try
                     {
                         database.Checkpoint();
                     }
-                    catch (Exception)
+                    catch (Exception ex)
                     {
-
+                        Logger.Debug(new { ex.Message }, "store checkpoint failed");
                     }
                 }
                 changes = false;
             }
         }
-        //error here if Collection was modified; enumeration operation may not execute
+
+        // ---- reads -------------------------------------------------------------------------------------------------------
+
+        /// <summary>For <c>SocketConfig.GetMessage</c>: the stored message with this key's id, or null.</summary>
+        public Task<Message?> GetMessageAsync(MessageKey key, CancellationToken ct = default)
+        {
+            return Task.FromResult(GetMessage(key));
+        }
+
+        /// <summary>For <c>SocketConfig.CachedGroupMetadata</c>: the stored metadata of a group, or null.</summary>
+        public Task<GroupMetadataModel?> GetGroupMetadataAsync(string jid, CancellationToken ct = default)
+        {
+            return Task.FromResult(GetGroup(jid));
+        }
+
         public Message? GetMessage(MessageKey key)
         {
             var raw = GetMessage(key.Id);
@@ -470,66 +481,78 @@ namespace BaileysCSharp.Core.Store
             var web = WebMessageInfo.Parser.ParseFrom(raw.Message);
             return web.Message;
         }
+
         public MessageModel? GetMessage(string key)
         {
             lock (locker)
             {
-                var raw = messages.FindByID(key);
-                return raw;
+                return messages.FindByID(key);
             }
         }
 
-       
-
         public List<ContactModel> GetAllGroups()
         {
-            return contacts.Where(x => x.IsGroup).ToList();
+            lock (locker)
+            {
+                return contacts.Where(x => x.IsGroup).ToList();
+            }
         }
 
-        public void AddGroup(ContactModel contactModel)
+        public GroupMetadataModel? GetGroup(string jid)
         {
-
-        }
-
-        internal GroupMetadataModel? GetGroup(string jid)
-        {
-            return groupMetaData.FindByID(jid);
+            lock (locker)
+            {
+                return groupMetaData.FindByID(jid);
+            }
         }
 
         public ContactModel? GetContact(string jid)
         {
-            return contacts.FirstOrDefault(x => x.ID == jid);
+            lock (locker)
+            {
+                return contacts.FindByID(jid);
+            }
         }
 
-        internal ChatModel? GetChat(string? jid)
+        public ChatModel? GetChat(string? jid)
         {
-            return chats.FirstOrDefault(x => x.ID == jid);
+            lock (locker)
+            {
+                return jid == null ? null : chats.FindByID(jid);
+            }
+        }
+
+        public List<ContactModel> GetAllContact()
+        {
+            lock (locker)
+            {
+                return contacts.Where(x => x.IsUser).ToList();
+            }
         }
 
         public void StartTimer()
         {
             checkPoint?.Dispose();
-            checkPoint = new System.Threading.Timer(OnCheckpoint, null, TimeSpan.Zero, TimeSpan.FromSeconds(30));
+            checkPoint = new System.Threading.Timer(OnCheckpoint, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         }
-        private System.Threading.Timer? checkPoint;
-        public EventEmitter EV { get; }
-        public DefaultLogger Logger { get; }
+
         public void DisposeDb()
         {
-            changes = true;
-            OnCheckpoint(null);
-            database?.Dispose();
-            checkPoint?.Dispose();
-        }
-        public List<ContactModel> GetAllContact()
-        {
-            return contacts.Where(x => x.IsUser).ToList();
+            lock (locker)
+            {
+                if (disposed) return;
+                binding?.Dispose();
+                changes = true;
+                OnCheckpoint(null);
+                disposed = true;
+                checkPoint?.Dispose();
+                database.Dispose();
+            }
         }
 
         public void Dispose()
         {
             DisposeDb();
-            //database.Dispose();
         }
     }
 }

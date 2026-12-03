@@ -310,9 +310,9 @@ namespace BaileysCSharp.Core.Utils
 
 
 
-        public static BinaryNode GetNextPreKeysNode(AuthenticationCreds creds, SignalKeyStore keys, uint count)
+        public static async Task<BinaryNode> GetNextPreKeysNode(AuthenticationCreds creds, ISignalKeyStore keys, uint count)
         {
-            var preKeys = GetNextPreKeys(creds, keys, count);
+            var preKeys = await GetNextPreKeys(creds, keys, count).ConfigureAwait(false);
 
 
             var registration = new BinaryNode("registration", creds.RegistrationId.EncodeBigEndian());
@@ -360,45 +360,46 @@ namespace BaileysCSharp.Core.Utils
             };
         }
 
-        public static Dictionary<string, PreKeyPair> GetNextPreKeys(AuthenticationCreds creds, SignalKeyStore keys, uint count)
+        public static async Task<Dictionary<string, KeyPair>> GetNextPreKeys(AuthenticationCreds creds, ISignalKeyStore keys, uint count)
         {
-            var keySet = GenerateOrGetPreKeys(creds, count);
+            var keySet = GenerateOrGetPreKeys(creds, checked((int)count));
 
             creds.NextPreKeyId = Math.Max(keySet.LastPreKeyId + 1, creds.NextPreKeyId);
             creds.FirstUnuploadedPreKeyId = Math.Max(creds.FirstUnuploadedPreKeyId, keySet.LastPreKeyId + 1);
 
+            var newKeys = new SignalDataSet();
             foreach (var item in keySet.NewPreKeys)
             {
-                keys.Set(item.Key.ToString(), new PreKeyPair(item.Key, item.Value));
+                newKeys.Set(SignalKeyTypes.PreKey, item.Key.ToString(), item.Value);
             }
-            //keys.Set(keySet.NewPreKeys.Select(x => new PreKeyPair(x.Key.ToString(), x.Value)).ToArray());
+            await keys.SetAsync(newKeys).ConfigureAwait(false);
 
-            var preKeys = GetPreKeys(keys, keySet.PreKeyRange[0], keySet.PreKeyRange[0] + keySet.PreKeyRange[1]);
+            var preKeys = await GetPreKeys(keys, keySet.PreKeyRange[0], keySet.PreKeyRange[0] + keySet.PreKeyRange[1]).ConfigureAwait(false);
 
 
             return preKeys;
         }
 
-        private static Dictionary<string, PreKeyPair> GetPreKeys(SignalKeyStore keys, uint min, uint max)
+        private static async Task<Dictionary<string, KeyPair>> GetPreKeys(ISignalKeyStore keys, int min, int max)
         {
             List<string> ids = new List<string>();
-            for (uint i = min; i < max; i++)
+            for (int i = min; i < max; i++)
             {
                 ids.Add(i.ToString());
             }
-            return keys.Get<PreKeyPair>(ids);
+            return new Dictionary<string, KeyPair>(await keys.GetAsync(SignalKeyTypes.PreKey, ids).ConfigureAwait(false));
         }
 
-        private static PreKeySet GenerateOrGetPreKeys(AuthenticationCreds creds, uint range)
+        private static PreKeySet GenerateOrGetPreKeys(AuthenticationCreds creds, int range)
         {
 
             var available = creds.NextPreKeyId - creds.FirstUnuploadedPreKeyId;
             var remaining = range - available;
             var lastPreKeyId = creds.NextPreKeyId + remaining - 1;
-            Dictionary<uint, KeyPair> newPreKeys = new Dictionary<uint, KeyPair>();
+            Dictionary<int, KeyPair> newPreKeys = new Dictionary<int, KeyPair>();
             if (remaining > 0)
             {
-                for (uint i = creds.NextPreKeyId; i <= lastPreKeyId; i++)
+                for (int i = creds.NextPreKeyId; i <= lastPreKeyId; i++)
                 {
                     newPreKeys[i] = CryptoUtils.GenerateKeyPair();
                 }
@@ -408,7 +409,7 @@ namespace BaileysCSharp.Core.Utils
             {
                 NewPreKeys = newPreKeys,
                 LastPreKeyId = lastPreKeyId,
-                PreKeyRange = new uint[] { creds.FirstUnuploadedPreKeyId, range }
+                PreKeyRange = new int[] { creds.FirstUnuploadedPreKeyId, range }
             };
         }
 

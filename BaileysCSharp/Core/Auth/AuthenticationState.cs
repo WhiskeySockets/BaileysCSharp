@@ -9,6 +9,6 @@ namespace BaileysCSharp.Core.Auth
     public class AuthenticationState
     {
         public AuthenticationCreds Creds { get; set; }
-        public SignalKeyStore Keys { get; set; }
+        public ISignalKeyStore Keys { get; set; }
     }
 }

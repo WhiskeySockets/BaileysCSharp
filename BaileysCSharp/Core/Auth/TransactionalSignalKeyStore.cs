@@ -175,7 +175,7 @@ namespace BaileysCSharp.Core.Auth
                 }
                 catch (Exception ex)
                 {
-                    _logger.Warn(ex, "transaction failed, rolling back");
+                    _logger.Warn(new { ex.Message, ex.StackTrace }, "transaction failed, rolling back");
                     throw;
                 }
                 finally

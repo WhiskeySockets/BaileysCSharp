@@ -2,13 +2,14 @@ namespace BaileysCSharp.Tests
 {
     /// <summary>
     /// Copies a read-only fixture set from the output's TestData folder into a fresh, unique temp directory,
-    /// so tests may freely mutate it (FileKeyStore renames and writes files). Dispose deletes the copy.
+    /// so tests may freely mutate it. Root is a "data" folder inside a unique parent, so sibling folders (migration backups) are cleaned up too.
     /// </summary>
     public sealed class TestFixtures : IDisposable
     {
         public string Root { get; }
+        private readonly string _parent;
 
-        private TestFixtures(string root) { Root = root; }
+        private TestFixtures(string parent) { _parent = parent; Root = Path.Combine(parent, "data"); }
 
         public static string DataRoot => Path.Combine(AppContext.BaseDirectory, "TestData");
 
@@ -16,8 +17,9 @@ namespace BaileysCSharp.Tests
         public static TestFixtures Empty()
         {
             var dir = Path.Combine(Path.GetTempPath(), "BaileysCSharp.Tests", Guid.NewGuid().ToString("N"));
-            Directory.CreateDirectory(dir);
-            return new TestFixtures(dir);
+            var fixtures = new TestFixtures(dir);
+            Directory.CreateDirectory(fixtures.Root);
+            return fixtures;
         }
 
         /// <summary>Unique temp directory populated with a copy of TestData/&lt;relativePath&gt;.</summary>
@@ -44,7 +46,7 @@ namespace BaileysCSharp.Tests
 
         public void Dispose()
         {
-            try { if (Directory.Exists(Root)) Directory.Delete(Root, recursive: true); }
+            try { if (Directory.Exists(_parent)) Directory.Delete(_parent, recursive: true); }
             catch (IOException) { /* best effort: temp dir */ }
             catch (UnauthorizedAccessException) { }
         }

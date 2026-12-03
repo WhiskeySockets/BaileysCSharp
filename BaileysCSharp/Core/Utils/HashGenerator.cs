@@ -8,26 +8,26 @@ namespace BaileysCSharp.Core.Utils
 {
     public class HashGenerator
     {
-        public HashGenerator(AppStateSyncVersion initialState)
+        public HashGenerator(LTHashState initialState)
         {
             InitialState = initialState;
             addBuffs = new List<byte[]>();
             subBuffs = new List<byte[]>();
         }
 
-        public AppStateSyncVersion InitialState { get; }
+        public LTHashState InitialState { get; }
 
         public List<byte[]> addBuffs { get; set; }
         public List<byte[]> subBuffs { get; set; }
 
-        internal AppStateSyncVersion Finish()
+        internal LTHashState Finish()
         {
             var hashArrayBuffer = new byte[InitialState.Hash.Length];
             var LT_HASH_ANTI_TAMPERING = new HashAntiTampering("WhatsApp Patch Integrity");
 
             var result = LT_HASH_ANTI_TAMPERING.SubtractThenAdd(hashArrayBuffer, addBuffs, subBuffs);
 
-            return new AppStateSyncVersion()
+            return new LTHashState()
             {
                 Hash = result,
                 IndexValueMap = InitialState.IndexValueMap,
@@ -38,12 +38,7 @@ namespace BaileysCSharp.Core.Utils
         {
             var indexMacBase64 = indexMac.ToBase64();
 
-            byte[]? prevOp;
-
-            if (!InitialState.IndexValueMap.TryGetValue(indexMacBase64, out prevOp))
-            {
-                prevOp = null;
-            }
+            byte[]? prevOp = InitialState.IndexValueMap.TryGetValue(indexMacBase64, out var prev) ? prev.ValueMac : null;
 
             if (operation == SyncdMutation.Types.SyncdOperation.Remove)
             {
@@ -64,7 +59,7 @@ namespace BaileysCSharp.Core.Utils
 
                 }*/
 
-                InitialState.IndexValueMap[indexMacBase64] = valueMac;
+                InitialState.IndexValueMap[indexMacBase64] = new LTHashIndexValue { ValueMac = valueMac };
             }
 
             if (prevOp != null)

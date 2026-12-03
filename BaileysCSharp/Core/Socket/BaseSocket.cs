@@ -61,7 +61,8 @@ namespace BaileysCSharp.Core.Socket
         protected Dictionary<string, Func<BinaryNode, Task<bool>>> events = new Dictionary<string, Func<BinaryNode, Task<bool>>>();
 
         protected SignalRepository Repository { get; set; }
-        public LiteDbStore Store { get; set; }
+        /// <summary>App-level state lookups, never null (see <see cref="SocketConfig.StateReader"/>).</summary>
+        protected ISocketStateReader StateReader => SocketConfig.StateReader ?? NullSocketStateReader.Instance;
 
         public string UniqueTagId { get; set; }
         private long epoch;
@@ -77,7 +78,11 @@ namespace BaileysCSharp.Core.Socket
         public EventEmitter EV { get; set; }
         public AuthenticationCreds? Creds { get; set; }
         public SocketConfig SocketConfig { get; }
-        public SignalKeyStore Keys { get; }
+        /// <summary>
+        /// The key store the socket works with: <c>TransactionalSignalKeyStore(CacheableSignalKeyStore(config.Auth.Keys))</c>, the same
+        /// stack Baileys builds in <c>makeSocket</c>. The store supplied through <see cref="SocketConfig.Auth"/> stays owned by the caller.
+        /// </summary>
+        public ISignalKeyStoreWithTransaction Keys { get; }
 
         private TimeProvider Time => SocketConfig.TimeProvider;
 
@@ -119,30 +124,20 @@ namespace BaileysCSharp.Core.Socket
             qrTimerToken?.Dispose();
             keepAliveCts?.Dispose();
 
-            try
-            {
-                Store.DisposeDb();
-            }
-            catch (Exception ex)
-            {
-                Logger.Debug(new { ex.Message }, "error while disposing the store");
-            }
             Repository.Dispose();
             EV.Dispose();
             events.Clear();
             MessageRetries.Clear();
         }
 
-        /// <summary>Ends the connection. With <paramref name="destroyStore"/> it waits (up to 10 s) for the close to complete and then disposes the store.</summary>
-        public void EndConnection(bool destroyStore = false)
+        /// <summary>Ends the connection. With <paramref name="waitForClose"/> it waits (up to 10 s) for the close to complete.</summary>
+        public void EndConnection(bool waitForClose = false)
         {
             var end = EndAsync(new Boom("Connection closed", new BoomData(428)));
 
-            if (destroyStore)
+            if (waitForClose)
             {
                 end.Wait(DisposeWaitTimeout);
-                Store.Destroy();
-                Store.DisposeDb();
             }
         }
 
@@ -170,8 +165,8 @@ namespace BaileysCSharp.Core.Socket
             SocketConfig = config;
             EV = new EventEmitter(config.Logger);
             Creds = config.Auth.Creds;
-            Keys = config.Auth.Keys;
             Logger = config.Logger;
+            Keys = new TransactionalSignalKeyStore(new CacheableSignalKeyStore(config.Auth.Keys, config.Logger), config.Logger);
 
             InitStores();
             events["CB:xmlstreamend"] = StreamEnd;
@@ -666,7 +661,10 @@ namespace BaileysCSharp.Core.Socket
             {
                 throw new ArgumentNullException(nameof(Creds));
             }
-            var node = ValidateConnectionUtil.GetNextPreKeysNode(Creds, Keys, Constants.INITIAL_PREKEY_COUNT);
+            // Generate and save the pre-keys atomically (Baileys uploadPreKeys): a failed upload must not reuse ids
+            var node = await Keys.TransactionAsync(
+                () => ValidateConnectionUtil.GetNextPreKeysNode(Creds, Keys, Constants.INITIAL_PREKEY_COUNT),
+                Creds.Me?.ID ?? "upload-pre-keys");
             await Query(node);
 
             EV.Emit(EmitType.Update, Creds);
@@ -1053,13 +1051,8 @@ namespace BaileysCSharp.Core.Socket
 
         private void InitStores()
         {
-            Repository = SocketConfig.MakeSignalRepository(EV);
-            Store = SocketConfig.MakeStore(EV, Logger);
+            Repository = SocketConfig.MakeSignalRepository(new AuthenticationState { Creds = Creds, Keys = Keys }, Logger);
 
-        }
-        public List<ContactModel> GetAllContact()
-        {
-            return Store.GetAllContact();
         }
         public static T ExecuteWithExceptionUnwrap<T>(Func<T> func) where T : class
         {

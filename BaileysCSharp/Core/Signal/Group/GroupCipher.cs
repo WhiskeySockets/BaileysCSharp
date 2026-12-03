@@ -14,13 +14,13 @@ namespace BaileysCSharp.Core.Signal.Group
         public SignalStorage Store { get; }
         public string SenderName { get; }
 
-        private T Queued<T>(Func<T> work) => Store.Queue.Run(GroupSessionBuilder.QueueKey(SenderName), work);
+        private Task<T> Queued<T>(Func<Task<T>> work) => Store.Queue.RunAsync(GroupSessionBuilder.QueueKey(SenderName), work);
 
-        public byte[] Decrypt(byte[] data)
+        public Task<byte[]> DecryptAsync(byte[] data)
         {
-            return Queued(() =>
+            return Queued(async () =>
             {
-                var record = Store.Keys.Get<SenderKeyRecord>(SenderName);
+                var record = await Store.LoadSenderKeyIfExistsAsync(SenderName).ConfigureAwait(false);
                 if (record == null)
                 {
                     throw new GroupCipherException("No SenderKeyRecord found for decryption");
@@ -37,16 +37,16 @@ namespace BaileysCSharp.Core.Signal.Group
                 var senderKey = GetSenderKey(senderKeyState, senderKeyMessage.Iteration);
                 var plainText = CryptoUtils.DecryptAesCbcWithIV(senderKeyMessage.Ciphertext, senderKey.CipherKey, senderKey.IV);
 
-                Store.StoreSenderKey(SenderName, record);
+                await Store.StoreSenderKeyAsync(SenderName, record).ConfigureAwait(false);
                 return plainText;
             });
         }
 
-        internal byte[] Encrypt(byte[] paddedPlaintext)
+        internal Task<byte[]> EncryptAsync(byte[] paddedPlaintext)
         {
-            return Queued(() =>
+            return Queued(async () =>
             {
-                var record = Store.Keys.Get<SenderKeyRecord>(SenderName);
+                var record = await Store.LoadSenderKeyIfExistsAsync(SenderName).ConfigureAwait(false);
                 if (record == null)
                 {
                     throw new GroupCipherException("No SenderKeyRecord found for Encryption");
@@ -67,7 +67,7 @@ namespace BaileysCSharp.Core.Signal.Group
                 var cipherText = CryptoUtils.EncryptAesCbc(paddedPlaintext, senderKey.CipherKey, senderKey.IV);
                 var senderKeyMessage = new SenderKeyMessage(senderKeyState.SenderKeyId, senderKey.Iteration, cipherText, senderKeyState.GetSigningKeyPrivate());
 
-                Store.StoreSenderKey(SenderName, record);
+                await Store.StoreSenderKeyAsync(SenderName, record).ConfigureAwait(false);
                 return senderKeyMessage.Serialize();
             });
         }

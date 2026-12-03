@@ -23,10 +23,10 @@ namespace BaileysCSharp.Core.Signal.LibSignal
         public SignalStorage Storage { get; }
         public ProtocolAddress Address { get; }
 
-        public SessionRecord InitOutGoing(E2ESession device)
+        public Task<SessionRecord> InitOutGoingAsync(E2ESession device)
         {
             var fqAddr = Address.ToString();
-            return Storage.Queue.Run(fqAddr, () =>
+            return Storage.Queue.RunAsync(fqAddr, async () =>
             {
                 if (!Storage.IsTrustedIdentity(fqAddr, device.IdentityKey.ToByteString()))
                 {
@@ -63,7 +63,7 @@ namespace BaileysCSharp.Core.Signal.LibSignal
                     session.PendingPreKey.PreKeyId = device.PreKey.KeyId;
                 }
 
-                var record = Storage.LoadSession(Address);
+                var record = await Storage.LoadSessionAsync(Address).ConfigureAwait(false);
                 if (record == null)
                 {
                     record = new SessionRecord();
@@ -79,13 +79,13 @@ namespace BaileysCSharp.Core.Signal.LibSignal
                 }
 
                 record.SetSession(session);
-                Storage.StoreSession(Address, record);
+                await Storage.StoreSessionAsync(Address, record).ConfigureAwait(false);
                 return record;
             });
         }
 
         /// <summary>Not queued itself: it runs inside <see cref="SessionCipher.DecryptPreKeyWhisperMessage"/>, which holds the address queue.</summary>
-        public uint InitIncoming(SessionRecord record, PreKeyWhisperMessage message)
+        public async Task<uint> InitIncomingAsync(SessionRecord record, PreKeyWhisperMessage message)
         {
             var fqAddr = Address.ToString();
             if (!Storage.IsTrustedIdentity(fqAddr, message.IdentityKey))
@@ -98,7 +98,7 @@ namespace BaileysCSharp.Core.Signal.LibSignal
                 // This just means we haven't replied.
                 return 0;
             }
-            var preKeyPair = Storage.LoadPreKey(message.PreKeyId);
+            var preKeyPair = await Storage.LoadPreKeyAsync(message.PreKeyId).ConfigureAwait(false);
 
             if (message.HasPreKeyId && message.PreKeyId != 0 && preKeyPair == null)
             {

@@ -21,9 +21,11 @@ namespace BaileysCSharp.Core.Auth
     public class ProcessedHistoryMessage
     {
         [JsonPropertyName("key")]
+        [JsonConverter(typeof(MessageKeyJsonConverter))]
         public MessageKey Key { get; set; }
 
         [JsonPropertyName("messageTimestamp")]
+        [JsonConverter(typeof(LenientUInt64Converter))]
         public ulong MessageTimestamp { get; set; }
     }
 }

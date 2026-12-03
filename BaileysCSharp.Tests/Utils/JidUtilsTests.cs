@@ -110,8 +110,8 @@ namespace BaileysCSharp.Tests.Utils
             Assert.That(JidUtils.IsJidNewsletter("123@g.us"), Is.False);
         }
 
-        [TestCase("120363264521029662@g.us", "27665245067:91@s.whatsapp.net", "120363264521029662@g.us::27665245067.91")]
-        [TestCase("120363264521029662@g.us", "27111111111@s.whatsapp.net", "120363264521029662@g.us::27111111111.0")]
+        [TestCase("120363264521029662@g.us", "27665245067:91@s.whatsapp.net", "120363264521029662@g.us::27665245067::91")]
+        [TestCase("120363264521029662@g.us", "27111111111@s.whatsapp.net", "120363264521029662@g.us::27111111111::0")]
         public void JidToSignalSenderKeyName(string group, string user, string expected)
         {
             Assert.That(JidUtils.JidToSignalSenderKeyName(group, user), Is.EqualTo(expected));

@@ -1,8 +1,42 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
+using BaileysCSharp.Core.Utils.Json;
 
 namespace BaileysCSharp.Core.Auth
 {
+    /// <summary>
+    /// <c>{ "valueMac": Buffer }</c>; also reads the shape older versions of this library wrote, where the map value was the bare
+    /// value MAC (a base64 string).
+    /// </summary>
+    internal sealed class LTHashIndexValueConverter : JsonConverter<LTHashIndexValue>
+    {
+        public override LTHashIndexValue? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            using var doc = JsonDocument.ParseValue(ref reader);
+            var root = doc.RootElement;
+            var target = root;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var p in root.EnumerateObject())
+                    if (string.Equals(p.Name, "valueMac", StringComparison.OrdinalIgnoreCase)) { target = p.Value; break; }
+            }
+            if (!BufferJson.TryReadBytes(target, out var bytes)) throw new JsonException("Invalid indexValueMap entry.");
+            return new LTHashIndexValue { ValueMac = bytes };
+        }
+
+        public override void Write(Utf8JsonWriter writer, LTHashIndexValue value, JsonSerializerOptions options)
+        {
+            writer.WriteStartObject();
+            writer.WriteStartObject("valueMac");
+            writer.WriteString("type", "Buffer");
+            writer.WriteString("data", Convert.ToBase64String(value.ValueMac));
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+    }
+
     /// <summary>One entry of an app-state hash: the value MAC for an index MAC (Baileys <c>LTHashState.indexValueMap</c>).</summary>
+    [JsonConverter(typeof(LTHashIndexValueConverter))]
     public sealed class LTHashIndexValue
     {
         [JsonPropertyName("valueMac")]

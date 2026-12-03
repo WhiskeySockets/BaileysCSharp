@@ -22,7 +22,7 @@ namespace BaileysCSharp.Tests.Signal
         };
 
         [Test]
-        public void Group_SenderKeyRoundTrip_IncludingOutOfOrder()
+        public async Task Group_SenderKeyRoundTrip_IncludingOutOfOrder()
         {
             var group = "120363000000000001@g.us";
             var aliceRepo = new SignalRepository(Party.Create().Auth);
@@ -30,42 +30,42 @@ namespace BaileysCSharp.Tests.Signal
 
             var sent = new List<GroupCipherMessage>();
             for (var i = 0; i < 5; i++)
-                sent.Add(aliceRepo.EncryptGroupMessage(group, AliceJid, Bytes($"g{i}")));
+                sent.Add(await aliceRepo.EncryptGroupMessageAsync(group, AliceJid, Bytes($"g{i}")));
 
-            bobRepo.ProcessSenderKeyDistributionMessage(AliceJid, Skdm(group, sent[0].SenderKeyDistributionMessage));
+            await bobRepo.ProcessSenderKeyDistributionMessageAsync(AliceJid, Skdm(group, sent[0].SenderKeyDistributionMessage));
 
             foreach (var i in new[] { 0, 3, 1 })
-                Assert.That(Text(bobRepo.DecryptGroupMessage(group, AliceJid, sent[i].CipherText)), Is.EqualTo($"g{i}"));
+                Assert.That(Text(await bobRepo.DecryptGroupMessageAsync(group, AliceJid, sent[i].CipherText)), Is.EqualTo($"g{i}"));
 
             // A repeated distribution message must not wipe the keys already stored for skipped messages.
-            bobRepo.ProcessSenderKeyDistributionMessage(AliceJid, Skdm(group, sent[4].SenderKeyDistributionMessage));
+            await bobRepo.ProcessSenderKeyDistributionMessageAsync(AliceJid, Skdm(group, sent[4].SenderKeyDistributionMessage));
             foreach (var i in new[] { 4, 2 })
-                Assert.That(Text(bobRepo.DecryptGroupMessage(group, AliceJid, sent[i].CipherText)), Is.EqualTo($"g{i}"));
+                Assert.That(Text(await bobRepo.DecryptGroupMessageAsync(group, AliceJid, sent[i].CipherText)), Is.EqualTo($"g{i}"));
 
             // Replays are rejected.
-            Assert.That(() => { bobRepo.DecryptGroupMessage(group, AliceJid, sent[2].CipherText); }, Throws.TypeOf<GroupCipherException>());
+            await Assert.ThatAsync(() => bobRepo.DecryptGroupMessageAsync(group, AliceJid, sent[2].CipherText), Throws.TypeOf<GroupCipherException>());
         }
 
         [Test]
-        public void Group_TamperedMessageIsRejected()
+        public async Task Group_TamperedMessageIsRejected()
         {
             var group = "120363000000000002@g.us";
             var aliceRepo = new SignalRepository(Party.Create().Auth);
             var bobRepo = new SignalRepository(Party.Create().Auth);
-            var m = aliceRepo.EncryptGroupMessage(group, AliceJid, Bytes("hi"));
-            bobRepo.ProcessSenderKeyDistributionMessage(AliceJid, Skdm(group, m.SenderKeyDistributionMessage));
+            var m = await aliceRepo.EncryptGroupMessageAsync(group, AliceJid, Bytes("hi"));
+            await bobRepo.ProcessSenderKeyDistributionMessageAsync(AliceJid, Skdm(group, m.SenderKeyDistributionMessage));
             var bad = (byte[])m.CipherText.Clone();
             bad[8] ^= 0x01;
-            Assert.That(() => { bobRepo.DecryptGroupMessage(group, AliceJid, bad); }, Throws.TypeOf<GroupCipherException>());
-            Assert.That(Text(bobRepo.DecryptGroupMessage(group, AliceJid, m.CipherText)), Is.EqualTo("hi"));
+            await Assert.ThatAsync(() => bobRepo.DecryptGroupMessageAsync(group, AliceJid, bad), Throws.TypeOf<GroupCipherException>());
+            Assert.That(Text(await bobRepo.DecryptGroupMessageAsync(group, AliceJid, m.CipherText)), Is.EqualTo("hi"));
         }
 
         [Test]
-        public void Group_CreateUsesFreshRandomKeys()
+        public async Task Group_CreateUsesFreshRandomKeys()
         {
             // Regression: GroupSessionBuilder.Create used a hard-coded key id, chain seed and signing key.
-            var a = new GroupSessionBuilder(Party.Create().Storage).Create("g@g.us::a.0");
-            var b = new GroupSessionBuilder(Party.Create().Storage).Create("g@g.us::a.0");
+            var a = await new GroupSessionBuilder(Party.Create().Storage).CreateAsync("g@g.us::a.0");
+            var b = await new GroupSessionBuilder(Party.Create().Storage).CreateAsync("g@g.us::a.0");
             Assert.That(a.Id, Is.Not.EqualTo(b.Id));
             Assert.That(a.ChainKey, Is.Not.EqualTo(b.ChainKey));
             Assert.That(a.SigningKey, Is.Not.EqualTo(b.SigningKey));
@@ -75,21 +75,21 @@ namespace BaileysCSharp.Tests.Signal
             // And Create is stable for an existing record.
             var party = Party.Create();
             var builder = new GroupSessionBuilder(party.Storage);
-            var first = builder.Create("g@g.us::b.0");
-            var second = builder.Create("g@g.us::b.0");
+            var first = await builder.CreateAsync("g@g.us::b.0");
+            var second = await builder.CreateAsync("g@g.us::b.0");
             Assert.That(second.Id, Is.EqualTo(first.Id));
             Assert.That(second.SigningKey, Is.EqualTo(first.SigningKey));
         }
 
         [Test]
-        public void Group_EncryptDoesNotSkipIterations()
+        public async Task Group_EncryptDoesNotSkipIterations()
         {
             var group = "120363000000000003@g.us";
             var party = Party.Create();
             var repo = new SignalRepository(party.Auth);
             for (var i = 0; i < 4; i++)
-                repo.EncryptGroupMessage(group, AliceJid, Bytes("x"));
-            var record = party.Auth.Keys.Get<SenderKeyRecord>($"{group}::27111111111.0")!;
+                await repo.EncryptGroupMessageAsync(group, AliceJid, Bytes("x"));
+            var record = SenderKeyRecord.Deserialize((await party.Auth.Keys.GetOneAsync(SignalKeyTypes.SenderKey, $"{group}::27111111111::0"))!);
             var state = record.GetLatestSenderKeyState()!;
             Assert.That(state.SenderChainKey.Iteration, Is.EqualTo(4u));
             Assert.That(state.SenderMessages, Is.Empty);

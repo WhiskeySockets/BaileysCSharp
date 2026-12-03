@@ -31,7 +31,7 @@ namespace BaileysCSharp.Tests.Socket
                 _config = new SocketConfig
                 {
                     SessionName = _session,
-                    Auth = new AuthenticationState { Creds = AuthenticationUtils.InitAuthCreds(), Keys = new MemoryKeyStore() },
+                    Auth = new AuthenticationState { Creds = AuthenticationUtils.InitAuthCreds(), Keys = new InMemorySignalKeyStore() },
                     Logger = new DefaultLogger { Level = LogLevel.Fatal },
                     TransportFactory = () => Transport,
                 };

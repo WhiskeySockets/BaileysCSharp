@@ -80,11 +80,6 @@ namespace BaileysCSharp.Core.Signal.Group
             return new SenderMessageKey(iteration, found.Seed);
         }
 
-        internal string? Serialize()
-        {
-            return JsonSerializer.Serialize(this, JsonHelper.Options);
-        }
-
         internal void SetSenderChainKey(SenderChainKey chainKey)
         {
             SenderChainKey = new SenderChainKeyStructure()

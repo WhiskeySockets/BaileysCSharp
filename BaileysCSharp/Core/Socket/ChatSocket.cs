@@ -84,7 +84,7 @@ namespace BaileysCSharp.Core.Socket
             switch (type)
             {
                 case "account_sync":
-                    var lastAccountTypeSync = Creds?.LastAccountTypeSync;
+                    var lastAccountTypeSync = Creds?.LastAccountSyncTimestamp;
                     if (lastAccountTypeSync != null)
                     {
                         await CleanDirtyBits("account_sync", lastAccountTypeSync);
@@ -93,7 +93,7 @@ namespace BaileysCSharp.Core.Socket
                     lastAccountTypeSync = Convert.ToUInt64(attrs.attrs["timestamp"]);
                     if (Creds != null)
                     {
-                        Creds.LastAccountTypeSync = lastAccountTypeSync;
+                        Creds.LastAccountSyncTimestamp = lastAccountTypeSync;
                         EV.Emit(EmitType.Update, Creds);
                     }
 
@@ -122,7 +122,7 @@ namespace BaileysCSharp.Core.Socket
 
                 if (!msg.Key.FromMe)
                 {
-                    var contact = Store.GetContact(jid);
+                    var contact = StateReader.GetContact(jid);
                     if (contact != null)
                     {
                         contact.Notify = msg.PushName;
@@ -163,7 +163,7 @@ namespace BaileysCSharp.Core.Socket
 
             var t2 = Task.Run(async () =>
             {
-                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, Store, EV);
+                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV);
             });
             await Task.WhenAll(t1, t2);
             if (historyMsg?.HasProgress ?? false)
@@ -209,24 +209,27 @@ namespace BaileysCSharp.Core.Socket
                 initialVersionMap[collection] = 0;
             }
 
+            // the whole sync runs in one key-store transaction (Baileys resyncAppState): version states and keys are committed together
+            await Keys.TransactionAsync(async () =>
+            {
             while (collectionsToHandle.Count > 0)
             {
                 string lastName = "";
                 try
                 {
-                    Dictionary<string, AppStateSyncVersion> states = new Dictionary<string, AppStateSyncVersion>();
+                    Dictionary<string, LTHashState> states = new Dictionary<string, LTHashState>();
                     List<BinaryNode> nodes = new List<BinaryNode>();
                     foreach (var name in collections)
                     {
                         lastName = name;
-                        var state = Keys.Get<AppStateSyncVersion>(name);
+                        var state = await Keys.GetOneAsync(SignalKeyTypes.AppStateSyncVersion, name);
                         if (state != null)
                         {
-                            initialVersionMap.TryAdd(name, state.Version);
+                            initialVersionMap.TryAdd(name, (ulong)state.Version);
                         }
                         else
                         {
-                            state = new AppStateSyncVersion();
+                            state = new LTHashState();
                         }
                         states[name] = state;
 
@@ -284,14 +287,13 @@ namespace BaileysCSharp.Core.Socket
 
                         if (item.Snapshot != null)
                         {
-                            var decodedSnapshot = DecodeSyncdSnapshot(name, item.Snapshot, Keys, initialVersionMap[name], Logger, SocketConfig.AppStateMacVerification.Snapshot);
+                            var decodedSnapshot = await DecodeSyncdSnapshot(name, item.Snapshot, Keys, initialVersionMap[name], Logger, SocketConfig.AppStateMacVerification.Snapshot);
 
                             var newState = decodedSnapshot.state;
                             states[name] = newState;
                             Logger.Info($"restored state of {name} from snapshot to v{newState.Version} with mutations");
                             globalMutationMap.Assign(decodedSnapshot.mutationMap);
-                            Keys.Set<AppStateSyncVersion>(name, newState);
-                            //Repository.Storage.AppStateSyncVersionStore.Set(name, newState);
+                            await Keys.SetOneAsync(SignalKeyTypes.AppStateSyncVersion, name, newState);
                         }
 
 
@@ -300,12 +302,11 @@ namespace BaileysCSharp.Core.Socket
                         {
                             var decodePatches = await DecodePatches(name, patches, states[name], Keys, initialVersionMap[name], Logger, SocketConfig.AppStateMacVerification.Patch);
 
-                            Keys.Set<AppStateSyncVersion>(name, decodePatches.state);
-                            //Repository.Storage.AppStateSyncVersionStore.Set(name, decodePatches.state);
+                            await Keys.SetOneAsync(SignalKeyTypes.AppStateSyncVersion, name, decodePatches.state);
 
 
                             Logger.Info($"synced {name} to v{decodePatches.state.Version}");
-                            initialVersionMap[name] = decodePatches.state.Version;
+                            initialVersionMap[name] = (ulong)decodePatches.state.Version;
                             globalMutationMap.Assign(decodePatches.mutationMap);
                         }
 
@@ -325,15 +326,15 @@ namespace BaileysCSharp.Core.Socket
                     attemptsMap[lastName] = previousAttempts + 1;
                     var isIrrecoverableError = IsAppStateSyncIrrecoverable(ex, attemptsMap[lastName]);
 
-                    //await authState.keys.set({ 'app-state-sync-version': { [name]: null } })
-                    Keys.Set<AppStateSyncVersion>(lastName, null);
-                    //Repository.Storage.AppStateSyncVersionStore.Set(lastName, null);
+                    await Keys.SetOneAsync(SignalKeyTypes.AppStateSyncVersion, lastName, null);
                     if (isIrrecoverableError)
                     {
                         collectionsToHandle.Remove(lastName);
                     }
                 }
             }
+
+            }, Creds?.Me?.ID ?? "resync-app-state");
 
             var onMutation = NewAppStateChunkHandler(isInitialSync);
             foreach (var key in globalMutationMap)
@@ -353,7 +354,7 @@ namespace BaileysCSharp.Core.Socket
         {
             return new Action<ChatMutation>((syncAction) =>
             {
-                ProcessSyncAction(syncAction, EV, Creds, isInitialSync ? Creds.AccountSettings : null, Store, Logger);
+                ProcessSyncAction(syncAction, EV, Creds, isInitialSync ? Creds.AccountSettings : null, StateReader, Logger);
             });
         }
 

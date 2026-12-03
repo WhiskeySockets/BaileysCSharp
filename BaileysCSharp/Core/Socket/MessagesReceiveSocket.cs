@@ -99,7 +99,7 @@ namespace BaileysCSharp.Core.Socket
             if (node.getattr("phash") != null)
             {
                 Logger.Info(new { node.attrs }, "received phash in ack, resending message...");
-                var message = this.Store.GetMessage(key);
+                var message = await SocketConfig.GetMessage(key, CancellationToken.None);
                 if (message != null)
                 {
                     await RelayMessage(key.RemoteJid, message, new MessageRelayOptions()
@@ -169,7 +169,7 @@ namespace BaileysCSharp.Core.Socket
                     foreach (var item in tokenList)
                     {
                         var jid = item.getattr("jid");
-                        var chat = Store.GetChat(jid);
+                        var chat = StateReader.GetChat(jid);
                         if (chat != null)
                         {
                             chat.TcToken = item.ToByteArray();
@@ -209,7 +209,7 @@ namespace BaileysCSharp.Core.Socket
                     var setPicture = GetBinaryNodeChild(node, "set");
                     var delPicture = GetBinaryNodeChild(node, "delete");
 
-                    var contact = Store.GetContact(from);
+                    var contact = StateReader.GetContact(from);
                     if (contact != null)
                     {
                         contact.ImgUrl = (setPicture != null ? "changed" : "removed");
@@ -267,7 +267,7 @@ namespace BaileysCSharp.Core.Socket
 
                 case "status":
                     var newStatus = GetBinaryNodeChildString(node, "set");
-                    contact = Store.GetContact(from);
+                    contact = StateReader.GetContact(from);
                     if (contact != null)
                     {
                         contact.Status = newStatus;
@@ -505,7 +505,7 @@ namespace BaileysCSharp.Core.Socket
                         List<WebMessageInfo> messages = new List<WebMessageInfo>();
                         foreach (var id in ids)
                         {
-                            var message = Store.GetMessage(id);
+                            var message = StateReader.GetMessage(id);
                             if (message != null)
                             {
                                 var model = message.ToMessageInfo();
@@ -582,9 +582,9 @@ namespace BaileysCSharp.Core.Socket
 
         private async Task SendMessageAgain(MessageKey key, List<string> ids, BinaryNode? retryNode)
         {
-            var msgs = ids.Select(x => Store.GetMessage(x)).ToArray();
-
-            //var msg = Store.GetMessage(key);
+            // the application supplies the messages (SocketConfig.GetMessage, Baileys getMessage)
+            var msgs = await Task.WhenAll(ids.Select(id => SocketConfig.GetMessage(
+                new MessageKey { RemoteJid = key.RemoteJid, FromMe = true, Id = id }, CancellationToken.None)));
 
             var remoteJid = key.RemoteJid;
             var participant = !string.IsNullOrWhiteSpace(key.Participant) ? key.Participant : remoteJid;
@@ -596,7 +596,7 @@ namespace BaileysCSharp.Core.Socket
 
             if (JidUtils.IsJidGroup(remoteJid))
             {
-                Keys.Set<SenderKeyMemory>(remoteJid, null);
+                await Keys.SetOneAsync(SignalKeyTypes.SenderKeyMemory, remoteJid, null);
             }
             Logger.Debug(new { participant, sendToAll }, "forced new session for retry recp");
 
@@ -606,7 +606,7 @@ namespace BaileysCSharp.Core.Socket
                 if (msgs[i] != null)
                 {
 
-                    var msg = msgs[i].ToMessageInfo().Message;
+                    var msg = msgs[i]!;
                     UpdateSendMessageAgainCount(ids[i], participant);
                     var msgRelayOpts = new MessageRelayOptions()
                     {
@@ -697,14 +697,14 @@ namespace BaileysCSharp.Core.Socket
 
             await processingMutex.RunAsync(node.getattr("from") ?? "", async () =>
             {
-                msg.Decrypt();
+                await msg.DecryptAsync();
 
 
                 // message failed to decrypt
                 if (msg.Msg.MessageStubType == WebMessageInfo.Types.StubType.Ciphertext)
                 {
                     var encNode = GetBinaryNodeChild(node, "enc");
-                    SendRetryRequest(node, encNode != null);
+                    await SendRetryRequest(node, encNode != null);
                 }
                 else
                 {
@@ -839,7 +839,7 @@ namespace BaileysCSharp.Core.Socket
             SendNode(node);
         }
 
-        private void SendRetryRequest(BinaryNode node, bool forceIncludeKeys = false)
+        private async Task SendRetryRequest(BinaryNode node, bool forceIncludeKeys = false)
         {
             var msgId = node.attrs["id"];
 
@@ -902,9 +902,12 @@ namespace BaileysCSharp.Core.Socket
                 receipt.attrs["participant"] = node.attrs["participant"];
             }
 
+            // generating the pre-key and sending the receipt happen in one key-store transaction (Baileys sendRetryRequest)
+            await Keys.TransactionAsync(async () =>
+            {
             if (retryCount > 1 || forceIncludeKeys)
             {
-                var preKeys = ValidateConnectionUtil.GetNextPreKeys(Creds, Keys, 1).FirstOrDefault();
+                var preKeys = (await ValidateConnectionUtil.GetNextPreKeys(Creds, Keys, 1)).FirstOrDefault();
 
                 BinaryNode[] content = receipt.content as BinaryNode[];
                 Array.Resize(ref content, content.Length + 1);
@@ -928,6 +931,7 @@ namespace BaileysCSharp.Core.Socket
 
             SendNode(receipt);
             Logger.Info(new { msgAttrs = node.attrs, retryCount }, "sent retry receipt");
+            }, Creds.Me.ID);
         }
 
         #endregion

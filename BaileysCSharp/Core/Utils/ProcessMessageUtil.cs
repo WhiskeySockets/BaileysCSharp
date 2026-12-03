@@ -46,7 +46,7 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, SignalKeyStore keyStore, LiteDbStore store, EventEmitter ev)
+        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev)
         {
             var meId = creds.Me.ID;
             var chat = new ChatModel()
@@ -106,13 +106,15 @@ namespace BaileysCSharp.Core.Utils
                         {
                             var newAppStateSyncKeyId = creds.MyAppStateKeyId;
                             var keys = protocolMsg.AppStateSyncKeyShare.Keys;
-                            foreach (var item in keys)
+                            await keyStore.TransactionAsync(async () =>
                             {
-                                var id = item.KeyId.KeyId.ToBase64();
-                                var keyData = new AppStateSyncKeyStructure(item.KeyData);
-                                keyStore.Set(id, keyData);
-                                newAppStateSyncKeyId = id;
-                            }
+                                foreach (var item in keys)
+                                {
+                                    var id = item.KeyId.KeyId.ToBase64();
+                                    await keyStore.SetOneAsync(SignalKeyTypes.AppStateSyncKey, id, item.KeyData);
+                                    newAppStateSyncKeyId = id;
+                                }
+                            }, meId);
                             creds.MyAppStateKeyId = newAppStateSyncKeyId;
                             ev.Emit(EmitType.Update, creds);
                         }

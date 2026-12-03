@@ -25,7 +25,7 @@ namespace BaileysCSharp.Core.Utils
             return key;
         }
 
-        public static void ParseAndInjectE2ESessions(BinaryNode node, SignalRepository repository)
+        public static async Task ParseAndInjectE2ESessions(BinaryNode node, SignalRepository repository)
         {
             var nodes = GetBinaryNodeChildren(GetBinaryNodeChild(node, "list"), "user");
 
@@ -37,13 +37,13 @@ namespace BaileysCSharp.Core.Utils
                 var jid = item.attrs["jid"];
                 var registrationId = GetBinaryNodeChildUInt(item, "registration", 4);
 
-                repository.InjectE2ESession(jid, new E2ESession()
+                await repository.InjectE2ESessionAsync(jid, new E2ESession()
                 {
                     RegistrationId = registrationId,
                     IdentityKey = GenerateSignalPubKey(identity),
                     SignedPreKey = ExtractKey(signedKey),
                     PreKey = ExtractKey(key)
-                }); 
+                }).ConfigureAwait(false);
             }
 
         }

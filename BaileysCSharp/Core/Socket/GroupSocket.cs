@@ -90,12 +90,6 @@ namespace BaileysCSharp.Core.Socket
             }]);
 
             var metaData = ExtractGroupMetaData(result);
-            Store.AddGroup(new ContactModel()
-            {
-                ID = metaData.ID,
-                Name = subject
-            });
-
             return metaData;
         }
 
@@ -371,15 +365,5 @@ namespace BaileysCSharp.Core.Socket
 
 
             return metadata;
-        }
-
-
-
-
-
-        public List<ContactModel> GetAllGroups()
-        {
-            return Store.GetAllGroups();
-        }
-    }
+        }    }
 }

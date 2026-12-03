@@ -15,13 +15,13 @@ namespace BaileysCSharp.Core.Signal.LibSignal
 
         private readonly Dictionary<string, Entry> entries = new();
 
-        public T Run<T>(string key, Func<T> work)
+        public async Task<T> RunAsync<T>(string key, Func<Task<T>> work)
         {
             var entry = Acquire(key);
-            entry.Gate.Wait();
+            await entry.Gate.WaitAsync().ConfigureAwait(false);
             try
             {
-                return work();
+                return await work().ConfigureAwait(false);
             }
             finally
             {
@@ -30,10 +30,8 @@ namespace BaileysCSharp.Core.Signal.LibSignal
             }
         }
 
-        public void Run(string key, Action work)
-        {
-            Run<object?>(key, () => { work(); return null; });
-        }
+        public Task RunAsync(string key, Func<Task> work)
+            => RunAsync<object?>(key, async () => { await work().ConfigureAwait(false); return null; });
 
         private Entry Acquire(string key)
         {

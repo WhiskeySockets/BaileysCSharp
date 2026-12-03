@@ -60,7 +60,7 @@ namespace BaileysCSharp.Core.Utils
         public static string JidToSignalSenderKeyName(string group, string user)
         {
             var addr = new ProtocolAddress(JidDecode(user));
-            return $"{group}::{addr}";
+            return $"{group}::{addr.Name}::{addr.DeviceID}"; // Baileys SenderKeyName: {groupId}::{senderId}::{deviceId}
         }
 
 

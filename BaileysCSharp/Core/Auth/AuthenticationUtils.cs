@@ -33,13 +33,7 @@ namespace BaileysCSharp.Core.Auth
             {
                 UnarchiveChats = false
             };
-            // mobile creds
-            creds.DeviceId = ConvertToBase64Url(Guid.NewGuid().ToString("N"));
-            creds.PhoneId = $"{Guid.NewGuid()}";
-            creds.IdentityId = RandomBytes(20);
             creds.Registered = false;
-            creds.BackupToken = RandomBytes(20);
-            creds.Registration = new Registration() { };
             creds.LastPropHash = default;
 
             return creds;

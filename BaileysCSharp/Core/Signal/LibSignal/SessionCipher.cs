@@ -24,45 +24,45 @@ namespace BaileysCSharp.Core.Signal.LibSignal
         public SignalStorage Storage { get; }
         public ProtocolAddress Address { get; }
 
-        private T Queued<T>(Func<T> work) => Storage.Queue.Run(Address.ToString(), work);
+        private Task<T> Queued<T>(Func<Task<T>> work) => Storage.Queue.RunAsync(Address.ToString(), work);
 
-        public SessionRecord? GetRecord()
+        public Task<SessionRecord?> GetRecordAsync()
         {
-            return Storage.LoadSession(Address);
+            return Storage.LoadSessionAsync(Address);
         }
 
-        private void StoreRecord(SessionRecord record)
+        private Task StoreRecordAsync(SessionRecord record)
         {
             record.RemoveOldSessions();
-            Storage.StoreSession(Address, record);
+            return Storage.StoreSessionAsync(Address, record);
         }
 
-        public bool HasOpenSession()
+        public Task<bool> HasOpenSessionAsync()
         {
-            return Queued(() => GetRecord()?.HaveOpenSession() ?? false);
+            return Queued(async () => (await GetRecordAsync().ConfigureAwait(false))?.HaveOpenSession() ?? false);
         }
 
-        public void CloseOpenSession()
+        public Task CloseOpenSessionAsync()
         {
-            Queued<object?>(() =>
+            return Queued<object?>(async () =>
             {
-                var record = GetRecord();
+                var record = await GetRecordAsync().ConfigureAwait(false);
                 var open = record?.GetOpenSession();
                 if (record != null && open != null)
                 {
                     record.CloseSession(open);
-                    StoreRecord(record);
+                    await StoreRecordAsync(record).ConfigureAwait(false);
                 }
                 return null;
             });
         }
 
-        public EncryptData Encrypt(byte[] data)
+        public Task<EncryptData> EncryptAsync(byte[] data)
         {
             var ourIdentityKey = Storage.GetOurIdentity();
-            return Queued(() =>
+            return Queued(async () =>
             {
-                var record = GetRecord();
+                var record = await GetRecordAsync().ConfigureAwait(false);
                 if (record == null)
                 {
                     throw new SessionError("No sessions");
@@ -113,7 +113,7 @@ namespace BaileysCSharp.Core.Signal.LibSignal
                 result[0] = EncodeTupleByte(VERSION, VERSION);
                 result.Set(msgBuf, 1);
                 result.Set(mac.Slice(0, 8), msgBuf.Length + 1);
-                StoreRecord(record);
+                await StoreRecordAsync(record).ConfigureAwait(false);
 
                 int type;
                 byte[] body;
@@ -148,7 +148,7 @@ namespace BaileysCSharp.Core.Signal.LibSignal
             });
         }
 
-        public byte[] DecryptPreKeyWhisperMessage(byte[] data)
+        public async Task<byte[]> DecryptPreKeyWhisperMessageAsync(byte[] data)
         {
             if (data.Length < 2)
             {
@@ -160,9 +160,9 @@ namespace BaileysCSharp.Core.Signal.LibSignal
                 throw new SessionError("Incompatible version number on PreKeyWhisperMessage");
             }
 
-            return Queued(() =>
+            return await Queued(async () =>
             {
-                var record = GetRecord();
+                var record = await GetRecordAsync().ConfigureAwait(false);
 
                 var preKeyProto = PreKeyWhisperMessage.Parser.ParseFrom(data.Slice(1));
 
@@ -176,23 +176,23 @@ namespace BaileysCSharp.Core.Signal.LibSignal
                 }
 
                 var builder = new SessionBuilder(Storage, Address);
-                var preKeyId = builder.InitIncoming(record, preKeyProto);
+                var preKeyId = await builder.InitIncomingAsync(record, preKeyProto).ConfigureAwait(false);
                 var session = record.GetSession(preKeyProto.BaseKey.ToBase64());
                 var plaintext = DoDecryptWhisperMessage(preKeyProto.Message.ToByteArray(), session);
-                StoreRecord(record);
+                await StoreRecordAsync(record).ConfigureAwait(false);
                 if (preKeyId > 0)
                 {
-                    Storage.RemovePreKey(preKeyId);
+                    await Storage.RemovePreKeyAsync(preKeyId).ConfigureAwait(false);
                 }
                 return plaintext;
             });
         }
 
-        public byte[] DecryptWhisperMessage(byte[] data)
+        public Task<byte[]> DecryptWhisperMessageAsync(byte[] data)
         {
-            return Queued(() =>
+            return Queued(async () =>
             {
-                var record = GetRecord();
+                var record = await GetRecordAsync().ConfigureAwait(false);
                 if (record == null)
                 {
                     throw new SessionError("No session record");
@@ -207,7 +207,7 @@ namespace BaileysCSharp.Core.Signal.LibSignal
                 // The attempt ran on a copy; only the matching session's advanced state is kept.
                 record.SetSession(result.Session);
                 // A closed session can legitimately decrypt a message while a backlog is processed.
-                StoreRecord(record);
+                await StoreRecordAsync(record).ConfigureAwait(false);
                 return result.PlainText;
             });
         }

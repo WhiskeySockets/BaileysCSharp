@@ -8,6 +8,9 @@ namespace BaileysCSharp.Core.Auth
     {
         /// <summary>Rename unparseable key files to <c>*.corrupt</c> instead of leaving them in place.</summary>
         public bool QuarantineCorruptFiles { get; set; }
+
+        /// <summary>Convert a folder in the legacy layout (sub-folder per key type) when <see cref="MultiFileAuthState.OpenAsync"/> opens it. Default true.</summary>
+        public bool MigrateLegacyLayout { get; set; } = true;
     }
 
     /// <summary>

@@ -14,10 +14,14 @@ namespace BaileysCSharp.Tests.Socket
     {
         private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
 
-        private sealed class SpyKeyStore : MemoryKeyStore
+        private sealed class SpyKeyStore : ISignalKeyStore, IDisposable
         {
+            private readonly InMemorySignalKeyStore _inner = new();
             public int DisposeCalls;
-            public override void Dispose() => Interlocked.Increment(ref DisposeCalls);
+            public void Dispose() => Interlocked.Increment(ref DisposeCalls);
+            public ValueTask<IReadOnlyDictionary<string, T>> GetAsync<T>(SignalKeyType<T> type, IReadOnlyCollection<string> ids, CancellationToken ct = default) where T : class => _inner.GetAsync(type, ids, ct);
+            public ValueTask SetAsync(SignalDataSet data, CancellationToken ct = default) => _inner.SetAsync(data, ct);
+            public ValueTask ClearAsync(CancellationToken ct = default) => _inner.ClearAsync(ct);
         }
 
         private sealed class Fixture : IDisposable

@@ -16,21 +16,21 @@ namespace BaileysCSharp.Core.Signal.Group
 
         internal static string QueueKey(string senderKeyName) => "sender-key:" + senderKeyName;
 
-        public void Process(string senderKeyName, SenderKeyDistributionMessage message)
+        public Task ProcessAsync(string senderKeyName, SenderKeyDistributionMessage message)
         {
-            Store.Queue.Run(QueueKey(senderKeyName), () =>
+            return Store.Queue.RunAsync(QueueKey(senderKeyName), async () =>
             {
-                var senderKeyRecord = Store.LoadSenderKey(senderKeyName);
+                var senderKeyRecord = await Store.LoadSenderKeyAsync(senderKeyName).ConfigureAwait(false);
                 senderKeyRecord.AddSenderKeyState(message.Id, message.Iteration, message.ChainKey.ToByteArray(), message.SigningKey.ToByteArray());
-                Store.StoreSenderKey(senderKeyName, senderKeyRecord);
+                await Store.StoreSenderKeyAsync(senderKeyName, senderKeyRecord).ConfigureAwait(false);
             });
         }
 
-        public SenderKeyDistributionMessage Create(string senderKeyName)
+        public Task<SenderKeyDistributionMessage> CreateAsync(string senderKeyName)
         {
-            return Store.Queue.Run(QueueKey(senderKeyName), () =>
+            return Store.Queue.RunAsync(QueueKey(senderKeyName), async () =>
             {
-                var senderKeyRecord = Store.LoadSenderKey(senderKeyName);
+                var senderKeyRecord = await Store.LoadSenderKeyAsync(senderKeyName).ConfigureAwait(false);
                 if (senderKeyRecord.IsEmpty)
                 {
                     var keyId = Store.KeySource.GenerateSenderKeyId();
@@ -38,7 +38,7 @@ namespace BaileysCSharp.Core.Signal.Group
                     var signingKey = Store.KeySource.GenerateKeyPair();
 
                     senderKeyRecord.SetSenderKeyState(keyId, 0, senderKey, signingKey);
-                    Store.StoreSenderKey(senderKeyName, senderKeyRecord);
+                    await Store.StoreSenderKeyAsync(senderKeyName, senderKeyRecord).ConfigureAwait(false);
                 }
                 var state = senderKeyRecord.GetLatestSenderKeyState()
                     ?? throw new GroupCipherException("No session state available");

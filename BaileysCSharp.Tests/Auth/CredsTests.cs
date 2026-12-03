@@ -37,7 +37,7 @@ namespace BaileysCSharp.Tests.Auth
             Assert.That(a.NoiseKey.Public, Is.Not.EqualTo(b.NoiseKey.Public));
             Assert.That(a.SignedIdentityKey.Public, Is.Not.EqualTo(b.SignedIdentityKey.Public));
             Assert.That(a.AdvSecretKey, Is.Not.EqualTo(b.AdvSecretKey));
-            Assert.That(a.IdentityId, Is.Not.EqualTo(b.IdentityId));
+            Assert.That(a.IdentityId, Is.Null, "mobile-only fields are no longer generated");
         }
 
         [Test]
@@ -60,10 +60,6 @@ namespace BaileysCSharp.Tests.Auth
             Assert.That(restored.SignedPreKey.Signature, Is.EqualTo(creds.SignedPreKey.Signature));
             Assert.That(restored.RegistrationId, Is.EqualTo(creds.RegistrationId));
             Assert.That(restored.AdvSecretKey, Is.EqualTo(creds.AdvSecretKey));
-            Assert.That(restored.IdentityId, Is.EqualTo(creds.IdentityId));
-            Assert.That(restored.BackupToken, Is.EqualTo(creds.BackupToken));
-            Assert.That(restored.DeviceId, Is.EqualTo(creds.DeviceId));
-            Assert.That(restored.PhoneId, Is.EqualTo(creds.PhoneId));
             Assert.That(restored.Platform, Is.EqualTo("android"));
             Assert.That(restored.MyAppStateKeyId, Is.EqualTo("AAAA"));
             Assert.That(restored.AccountSyncCounter, Is.EqualTo(3));
@@ -131,7 +127,7 @@ namespace BaileysCSharp.Tests.Auth
             Assert.That(again.SignedPreKey.KeyId, Is.EqualTo(creds.SignedPreKey.KeyId));
         }
 
-        [Test, Ignore("Known bug: ContactModel/ChatModel computed properties (IsGroup -> JidUtils.IsJidGroup(ID)) throw NullReferenceException when ID is null, so serializing creds whose 'me' has no ID fails.")]
+        [Test]
         public void Serialize_CredsWithMeLackingId_DoesNotThrow()
         {
             var creds = AuthenticationUtils.InitAuthCreds();
@@ -139,7 +135,7 @@ namespace BaileysCSharp.Tests.Auth
             Assert.That(() => { AuthenticationCreds.Serialize(creds); }, Throws.Nothing);
         }
 
-        [Test, Ignore("Known bug: ContactModel has no JsonPropertyName attributes, so the lower-case Baileys-JS 'me' ({ id, lid, name }) is not mapped on Deserialize (me.ID stays null).")]
+        [Test]
         public void Deserialize_BaileysJsFixture_MapsMeIdentity()
         {
             using var fx = TestFixtures.Copy("Signal/CreateSession");

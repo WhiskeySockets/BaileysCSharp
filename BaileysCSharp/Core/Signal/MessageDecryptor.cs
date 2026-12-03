@@ -22,7 +22,7 @@ namespace BaileysCSharp.Core.Signal
         public string Sender { get; set; }
         public SignalRepository Repository { get; }
 
-        public void Decrypt()
+        public async Task DecryptAsync()
         {
             int decryptables = 0;
             try
@@ -49,12 +49,12 @@ namespace BaileysCSharp.Core.Signal
                             switch (e2eType)
                             {
                                 case "skmsg":
-                                    msgBuffer = Repository.DecryptGroupMessage(Sender, Author, buffer);
+                                    msgBuffer = await Repository.DecryptGroupMessageAsync(Sender, Author, buffer).ConfigureAwait(false);
                                     break;
                                 case "pkmsg":
                                 case "msg":
                                     var user = IsJidUser(Sender) ? Sender : Author;
-                                    msgBuffer = Repository.DecryptMessage(user, e2eType, buffer);
+                                    msgBuffer = await Repository.DecryptMessageAsync(user, e2eType, buffer).ConfigureAwait(false);
                                     break;
                                 default:
                                 case "plaintext":
@@ -66,7 +66,7 @@ namespace BaileysCSharp.Core.Signal
                             msg = msg.DeviceSentMessage?.Message ?? msg;
                             if (msg.SenderKeyDistributionMessage != null)
                             {
-                                Repository.ProcessSenderKeyDistributionMessage(Author, msg.SenderKeyDistributionMessage);
+                                await Repository.ProcessSenderKeyDistributionMessageAsync(Author, msg.SenderKeyDistributionMessage).ConfigureAwait(false);
                             }
                             Msg.MessageTimestamp = Stanza.getattr("t").ToUInt64();
                             Msg.Message = msg;

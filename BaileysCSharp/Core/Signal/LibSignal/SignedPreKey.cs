@@ -8,6 +8,9 @@ namespace BaileysCSharp.Core.Signal.LibSignal
     public class SignedPreKey : PreKeyPair
     {
         public byte[] Signature { get; set; }
+
+        /// <summary>Baileys <c>SignedKeyPair.timestampS</c> (optional).</summary>
+        public long? TimestampS { get; set; }
     }
     
     //For Compatibility Conversion
@@ -18,6 +21,9 @@ namespace BaileysCSharp.Core.Signal.LibSignal
 
         [JsonPropertyName("signature")]
         public byte[] Signature { get; set; }
+
+        /// <summary>Baileys <c>SignedKeyPair.timestampS</c> (optional).</summary>
+        public long? TimestampS { get; set; }
 
         [JsonPropertyName("keyId")]
         public ulong KeyId { get; set; }

@@ -6,7 +6,6 @@ using System.Text.Json.Serialization;
 namespace BaileysCSharp.Core.Signal.LibSignal
 {
     //SessionRecord
-    [FolderPrefix("session")]
     public class SessionRecord
     {
         private const int CLOSED_SESSIONS_MAX = 40;
