@@ -22,7 +22,7 @@ namespace BaileysCSharp.Core.Types
         public SocketConfig()
         {
             Browser = Browsers.Ubuntu("Chrome");
-            Version = [2,3000,1023680336];// [2, 3000, 1016692204];
+            Version = [2,3000,1056491763];// [2, 3000, 1016692204];
             Logger = new DefaultLogger();
             Logger.Level = LogLevel.Trace;
             AppStateMacVerification = new AppStateMacVerification();

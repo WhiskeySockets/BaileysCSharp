@@ -142,7 +142,7 @@ namespace BaileysCSharp.Core.Socket
                 PendingAppStateSync = true;
             }
 
-            var t1 = new Task(async () =>
+            var t1 = Task.Run(async () =>
             {
                 if (historyMsg != null && Creds.MyAppStateKeyId != null)
                 {
@@ -151,13 +151,11 @@ namespace BaileysCSharp.Core.Socket
                 }
             });
 
-            var t2 = new Task(async () =>
+            var t2 = Task.Run(async () =>
             {
                 await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, Store, EV);
             });
-            t1.Start();
-            t2.Start();
-            Task.WaitAll(t1, t2);
+            await Task.WhenAll(t1, t2);
             if (historyMsg?.HasProgress ?? false)
                 EV.Emit(EmitType.Update, new SyncState() { Msg = "Sync Data ", Progress = historyMsg.Progress });
 
@@ -313,7 +311,9 @@ namespace BaileysCSharp.Core.Socket
                 }
                 catch (Boom ex)
                 {
-                    var isIrrecoverableError = ex.Reason == Events.DisconnectReason.NoKeyForMutation || attemptsMap[lastName] < 2;
+                    attemptsMap.TryGetValue(lastName, out var previousAttempts);
+                    attemptsMap[lastName] = previousAttempts + 1;
+                    var isIrrecoverableError = IsAppStateSyncIrrecoverable(ex, attemptsMap[lastName]);
 
                     //await authState.keys.set({ 'app-state-sync-version': { [name]: null } })
                     Keys.Set<AppStateSyncVersion>(lastName, null);
@@ -330,6 +330,13 @@ namespace BaileysCSharp.Core.Socket
             {
                 onMutation(globalMutationMap[key]);
             }
+        }
+
+        internal const int MaxSyncAttempts = 2;
+
+        internal static bool IsAppStateSyncIrrecoverable(Boom ex, int attempts)
+        {
+            return ex.Reason == Events.DisconnectReason.NoKeyForMutation || attempts >= MaxSyncAttempts;
         }
 
         private Action<ChatMutation> NewAppStateChunkHandler(bool isInitialSync)
@@ -722,6 +729,20 @@ namespace BaileysCSharp.Core.Socket
         }
 
        
+        internal static BinaryNode[]? BuildPresenceSubscribeContent(byte[]? tcToken)
+        {
+            if (tcToken == null || tcToken.Length == 0)
+                return null;
+            return new BinaryNode[]
+            {
+                new BinaryNode()
+                {
+                    tag = "tctoken",
+                    content = tcToken
+                }
+            };
+        }
+
         public void PresenceSubscribe(string toJid, byte[] tcToken = default)
         {
             var node = new BinaryNode()
@@ -739,14 +760,7 @@ namespace BaileysCSharp.Core.Socket
                         "type", "subscribe"
                     }
                 },
-                content = tcToken == default(byte[]) ? new BinaryNode[]
-                {
-                    new BinaryNode()
-                    {
-                        tag = "tctoken",
-                        content = tcToken
-                    }
-                } : tcToken
+                content = BuildPresenceSubscribeContent(tcToken)
             };
             SendNode(node);
         }

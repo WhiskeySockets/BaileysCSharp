@@ -43,7 +43,12 @@ namespace BaileysCSharp.Core.Socket
         public LiteDbStore Store { get; set; }
 
         public string UniqueTagId { get; set; }
-        public long Epoch { get; set; }
+        private long epoch;
+        public long Epoch
+        {
+            get => Interlocked.Read(ref epoch);
+            set => Interlocked.Exchange(ref epoch, value);
+        }
         public bool SendActiveReceipts { get; set; }
         private bool DidStartBuffer { get; set; }
 
@@ -98,9 +103,14 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
+        internal static string NextMessageTag(string prefix, ref long counter)
+        {
+            return $"{prefix}{Interlocked.Increment(ref counter) - 1}";
+        }
+
         public string GenerateMessageTag()
         {
-            return $"{UniqueTagId}{Epoch++}";
+            return NextMessageTag(UniqueTagId, ref epoch);
         }
 
         private string GenerateMdTagPrefix()

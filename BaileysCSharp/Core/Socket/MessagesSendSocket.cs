@@ -272,7 +272,7 @@ namespace BaileysCSharp.Core.Socket
                     AdditionalAttributes = additionalAttributes,
                 });
 
-                fullMsg.MessageTimestamp = (ulong)DateTimeOffset.Now.ToUnixTimeMilliseconds();
+                fullMsg.MessageTimestamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
                 await UpsertMessage(fullMsg, MessageEventType.Append);
 
                 return fullMsg;

@@ -781,7 +781,7 @@ namespace BaileysCSharp.Core.Socket
             };
             if (type == MessageReceiptType.Read || type == MessageReceiptType.ReadSelf)
             {
-                node.attrs["t"] = DateTime.Now.UnixTimestampSeconds().ToString();
+                node.attrs["t"] = DateTime.UtcNow.UnixTimestampSeconds().ToString();
             }
             if (type == MessageReceiptType.Sender && JidUtils.IsJidUser(jid))
             {
