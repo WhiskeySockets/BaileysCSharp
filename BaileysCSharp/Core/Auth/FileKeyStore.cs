@@ -114,9 +114,16 @@ namespace BaileysCSharp.Core.Auth
                     memory[$"{attributes.Prefix}-{id}"] = value;
                     File.WriteAllText(file, JsonSerializer.Serialize(value, JsonHelper.Options));
                 }
-                else if (File.Exists(file))
+                else
                 {
+                    // Set(id, null) deletes the key: drop the cache entry and the file on disk (including the
+                    // legacy "<prefix>-<id>.json" name that Get would otherwise rename back into place).
                     memory.Remove($"{attributes.Prefix}-{id}");
+                    if (File.Exists(file))
+                        File.Delete(file);
+                    var legacyFile = $"{path}\\{attributes.Prefix}-{id.Replace("/", "__").Replace("::", "__")}.json";
+                    if (File.Exists(legacyFile))
+                        File.Delete(legacyFile);
                 }
             }
         }

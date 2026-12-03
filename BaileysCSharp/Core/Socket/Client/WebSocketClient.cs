@@ -1,4 +1,5 @@
 ﻿using Org.BouncyCastle.Utilities;
+using BaileysCSharp.Core.Utils;
 using System.Diagnostics;
 using System.Net.WebSockets;
 namespace BaileysCSharp.Core.Socket.Client
@@ -48,7 +49,7 @@ namespace BaileysCSharp.Core.Socket.Client
                         // the binary protocol uses its own framing mechanism
                         // on top of the WS frames
                         // so we get this data and separate out the frames
-                        var messageSize = sizeBuffer[0] >> 16 | BitConverter.ToUInt16(sizeBuffer.Skip(1).Reverse().ToArray());
+                        var messageSize = NoiseFrame.ReadLength(sizeBuffer);
 
                         //Read the frame based on the size
                         var frame = await ReadBytes(messageSize);

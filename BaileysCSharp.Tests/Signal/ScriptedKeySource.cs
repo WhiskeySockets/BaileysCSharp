@@ -1,6 +1,6 @@
 using BaileysCSharp.Core.Signal.LibSignal;
 
-namespace BaileysCSharp.Tests
+namespace BaileysCSharp.Tests.Signal
 {
     /// <summary>
     /// Deterministic <see cref="ISignalKeySource"/> for tests: hands out queued values in order and

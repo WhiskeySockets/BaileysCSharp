@@ -91,7 +91,25 @@ namespace BaileysCSharp.Core.Auth
 
         public static AuthenticationCreds? Deserialize(string json)
         {
+            json = json.TrimStart('﻿');
             var data = JsonSerializer.Deserialize<AuthenticationCreds>(json, JsonHelper.BufferOptions);
+            if (data != null && data.SignedPreKey?.Private == null)
+            {
+                // Baileys-JS shape: signedPreKey = { keyPair: { private, public }, signature, keyId }.
+                using var doc = JsonDocument.Parse(json);
+                if (doc.RootElement.TryGetProperty("signedPreKey", out var element) && element.ValueKind == JsonValueKind.Object
+                    && element.TryGetProperty("keyPair", out _))
+                {
+                    var model = JsonSerializer.Deserialize<SignedPreKeyModel>(element.GetRawText(), JsonHelper.BufferOptions)!;
+                    data.SignedPreKey = new SignedPreKey
+                    {
+                        KeyId = (uint)model.KeyId,
+                        Private = model.KeyPair.Private,
+                        Public = model.KeyPair.Public,
+                        Signature = model.Signature
+                    };
+                }
+            }
             return data;
         }
 

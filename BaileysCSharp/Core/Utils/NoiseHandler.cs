@@ -138,10 +138,7 @@ namespace BaileysCSharp.Core.Utils
                 SetIntro = true;
             }
 
-            var databyteLength = (data.Length >> 16).UInt8ToBigEndianBytes();
-            databyteLength.CopyTo(buffer, introSize);
-            databyteLength = (65535 & data.Length).UInt16ToBigEndianBytes();
-            databyteLength.CopyTo(buffer, introSize + 1);
+            NoiseFrame.WriteLength(data.Length, buffer.AsSpan(introSize));
 
             data.CopyTo(buffer, introSize + 3);
 
@@ -233,8 +230,7 @@ namespace BaileysCSharp.Core.Utils
             {
                 if (InBytes.Length >= 3)
                 {
-                    var sizeBuffer = InBytes.Skip(1).Take(2).Reverse().ToArray();
-                    return InBytes[0] >> 16 | BitConverter.ToUInt16(sizeBuffer);
+                    return NoiseFrame.ReadLength(InBytes);
                 }
                 return 0;
             };
