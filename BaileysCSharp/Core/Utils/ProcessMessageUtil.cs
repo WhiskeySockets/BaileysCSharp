@@ -85,7 +85,7 @@ namespace BaileysCSharp.Core.Utils
                             if (process)
                             {
 
-                                if (histNotification.SyncType != HistorySyncNotification.Types.HistorySyncType.OnDemand)
+                                if (histNotification.SyncType != Message.Types.HistorySyncType.OnDemand)
                                 {
                                     creds.ProcessedHistoryMessages.Add(new ProcessedHistoryMessage()
                                     {

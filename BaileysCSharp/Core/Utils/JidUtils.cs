@@ -35,7 +35,13 @@ namespace BaileysCSharp.Core.Utils
                 result.Device = Convert.ToUInt32(userAgentDevice[1]);
             }
 
-            result.DomainType = result.Server == "lid" ? 1 : 0;
+            result.DomainType = result.Server switch
+            {
+                "lid" => 1,
+                "hosted" => 128,
+                "hosted.lid" => 129,
+                _ => 0
+            };
 
             return result;
         }

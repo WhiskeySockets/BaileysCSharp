@@ -166,6 +166,12 @@ namespace BaileysCSharp.Core.WABinary
                 case TAGS.JID_PAIR:
                     return ReadJidPair();
 
+                case TAGS.FB_JID:
+                    return ReadFbJid();
+
+                case TAGS.INTEROP_JID:
+                    return ReadInteropJid();
+
                 case TAGS.AD_JID:
                     return ReadAdJid();
 
@@ -251,7 +257,44 @@ namespace BaileysCSharp.Core.WABinary
             var device = ReadByte();
 
             var user = ReadString(ReadByte());
-            return JidUtils.JidEncode(user, agent == 0 ? "s.whatsapp.net" : "lid", device);
+            // domain types per Baileys WAJIDDomains: 0 WHATSAPP, 1 LID, 128 HOSTED, 129 HOSTED_LID
+            var server = agent switch
+            {
+                1 => "lid",
+                128 => "hosted",
+                129 => "hosted.lid",
+                _ => "s.whatsapp.net"
+            };
+            return JidUtils.JidEncode(user, server, device);
+        }
+
+        private string ReadFbJid()
+        {
+            var user = ReadString(ReadByte());
+            var device = ReadInt(2);
+            var server = ReadString(ReadByte());
+            return $"{user}:{device}@{server}";
+        }
+
+        private string ReadInteropJid()
+        {
+            var user = ReadString(ReadByte());
+            var device = ReadInt(2);
+            var integrator = ReadInt(2);
+
+            var server = "interop";
+            var beforeServer = IndexRef;
+            try
+            {
+                server = ReadString(ReadByte());
+            }
+            catch (Exception)
+            {
+                IndexRef = beforeServer;
+                InternalStream.Position = beforeServer;
+            }
+
+            return $"{integrator}-{user}:{device}@{server}";
         }
 
 
@@ -345,6 +388,10 @@ namespace BaileysCSharp.Core.WABinary
                             break;
                         case TAGS.BINARY_32:
                             node.content = ReadBytes(ReadInt(4));
+                            break;
+                        default:
+                            // upstream decode.ts: any other tag is a string value (token, JID, packed string ...)
+                            node.content = ReadString(tag);
                             break;
                     }
                 }

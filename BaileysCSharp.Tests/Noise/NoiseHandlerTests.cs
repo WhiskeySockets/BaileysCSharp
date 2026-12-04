@@ -76,7 +76,7 @@ namespace BaileysCSharp.Tests.Noise
             var first = handler.EncodeFrame([1, 2, 3]);
             var second = handler.EncodeFrame([4, 5]);
 
-            Assert.That(first, Is.EqualTo(Hex("57 41 06 02 000003 010203")));
+            Assert.That(first, Is.EqualTo(Hex("57 41 06 03 000003 010203")));
             Assert.That(second, Is.EqualTo(Hex("000002 0405")));
         }
 

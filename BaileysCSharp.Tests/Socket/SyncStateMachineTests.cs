@@ -7,7 +7,7 @@ using BaileysCSharp.Core.Types.Chats;
 using Microsoft.Extensions.Time.Testing;
 using Proto;
 using System.Collections.Concurrent;
-using static Proto.Message.Types.HistorySyncNotification.Types;
+using static Proto.Message.Types;
 
 namespace BaileysCSharp.Tests.Socket
 {

@@ -102,7 +102,7 @@ namespace BaileysCSharp.Core.Socket
 
             var willSyncHistory = shouldSyncHistory(new Message.Types.HistorySyncNotification
             {
-                SyncType = Message.Types.HistorySyncNotification.Types.HistorySyncType.Recent
+                SyncType = Message.Types.HistorySyncType.Recent
             });
             if (!willSyncHistory)
             {
@@ -225,14 +225,14 @@ namespace BaileysCSharp.Core.Socket
                     return;
 
                 // INITIAL_BOOTSTRAP: fire immediately, no progress check
-                if (syncType == Message.Types.HistorySyncNotification.Types.HistorySyncType.InitialBootstrap && !initialBootstrapComplete)
+                if (syncType == Message.Types.HistorySyncType.InitialBootstrap && !initialBootstrapComplete)
                 {
                     initialBootstrapComplete = true;
                     emitComplete = true;
                 }
 
                 // RECENT with progress 100: explicit completion
-                if (syncType == Message.Types.HistorySyncNotification.Types.HistorySyncType.Recent && historyMsg.Progress == 100 && !recentSyncComplete)
+                if (syncType == Message.Types.HistorySyncType.Recent && historyMsg.Progress == 100 && !recentSyncComplete)
                 {
                     recentSyncComplete = true;
                     CancelPausedTimerLocked();
@@ -240,7 +240,7 @@ namespace BaileysCSharp.Core.Socket
                 }
 
                 // any RECENT chunk (re)arms the paused timeout
-                if (syncType == Message.Types.HistorySyncNotification.Types.HistorySyncType.Recent && !recentSyncComplete)
+                if (syncType == Message.Types.HistorySyncType.Recent && !recentSyncComplete)
                 {
                     CancelPausedTimerLocked();
                     pausedTimer = time.CreateTimer(_ => OnHistoryPaused(), null, HistorySyncPausedTimeout, Timeout.InfiniteTimeSpan);

@@ -7,7 +7,7 @@ namespace BaileysCSharp.Tests.WABinary
     /// <summary>
     /// WhatsApp binary node codec. Expected bytes are assembled by hand from the wire format used by Baileys
     /// (WABinary/encode.ts: list tags, BINARY_8/20/32 lengths, JID_PAIR/AD_JID, packed nibble/hex strings) and from
-    /// the single-byte token dictionary shipped in Constants (iq=30, to=14, type=4, id=8, xmlns=25, get=49, s.whatsapp.net=3).
+    /// the single-byte token dictionary shipped in Constants (iq=25, to=17, type=4, id=8, xmlns=22, get=41, s.whatsapp.net=3).
     /// The leading 0x00 is the frame flag byte (bit 2 = zlib-compressed).
     /// </summary>
     public class BinaryNodeCodecTests
@@ -35,8 +35,8 @@ namespace BaileysCSharp.Tests.WABinary
             Assert.That(Constants.SINGLE_BYTE_TOKENS[3], Is.EqualTo("s.whatsapp.net"));
             Assert.That(Constants.SINGLE_BYTE_TOKENS[4], Is.EqualTo("type"));
             Assert.That(Constants.SINGLE_BYTE_TOKENS[8], Is.EqualTo("id"));
-            Assert.That(Constants.SINGLE_BYTE_TOKENS[14], Is.EqualTo("to"));
-            Assert.That(Constants.SINGLE_BYTE_TOKENS[30], Is.EqualTo("iq"));
+            Assert.That(Constants.SINGLE_BYTE_TOKENS[17], Is.EqualTo("to"));
+            Assert.That(Constants.SINGLE_BYTE_TOKENS[25], Is.EqualTo("iq"));
             Assert.That(Constants.TAGS.LIST_8, Is.EqualTo(248));
             Assert.That(Constants.TAGS.JID_PAIR, Is.EqualTo(250));
             Assert.That(Constants.TAGS.AD_JID, Is.EqualTo(247));
@@ -62,7 +62,7 @@ namespace BaileysCSharp.Tests.WABinary
         [Test]
         public void Encode_EmptyNode()
         {
-            Assert.That(Encode(new BinaryNode("iq")), Is.EqualTo(Hex("00 f8 01 1e")));
+            Assert.That(Encode(new BinaryNode("iq")), Is.EqualTo(Hex("00 f8 01 19")));
         }
 
         [Test]
@@ -70,21 +70,21 @@ namespace BaileysCSharp.Tests.WABinary
         {
             var node = Node("iq", new() { ["type"] = "get" });
             // list(3) iq type get
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 1e 04 31")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 19 04 29")));
         }
 
         [Test]
         public void Encode_BinaryContent_Binary8()
         {
             var node = Node("iq", content: new byte[] { 1, 2, 3 });
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 02 1e fc 03 01 02 03")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 02 19 fc 03 01 02 03")));
         }
 
         [Test]
         public void Encode_EmptyBinaryContent()
         {
             var node = Node("iq", content: Array.Empty<byte>());
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 02 1e fc 00")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 02 19 fc 00")));
             Assert.That(Decode(Encode(node)).content, Is.EqualTo(Array.Empty<byte>()));
         }
 
@@ -92,14 +92,14 @@ namespace BaileysCSharp.Tests.WABinary
         public void Encode_Children()
         {
             var node = new BinaryNode("iq", new BinaryNode("to"));
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 02 1e f8 01 f8 01 0e")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 02 19 f8 01 f8 01 11")));
         }
 
         [Test]
         public void Encode_EmptyChildrenArray_UsesListEmpty()
         {
             var node = new BinaryNode("iq", Array.Empty<BinaryNode>());
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 02 1e 00")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 02 19 00")));
         }
 
         [Test]
@@ -107,22 +107,22 @@ namespace BaileysCSharp.Tests.WABinary
         {
             var node = Node("iq", new() { ["to"] = "27665245067@s.whatsapp.net" });
             // to = JID_PAIR, nibble(11 digits: 0x86), s.whatsapp.net token
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 1e 0e fa ff 86 27 66 52 45 06 7f 03")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 19 11 fa ff 86 27 66 52 45 06 7f 03")));
         }
 
         [Test]
         public void Encode_ServerOnlyJid_UsesEmptyUser()
         {
             var node = Node("iq", new() { ["to"] = "@s.whatsapp.net" });
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 1e 0e fa 00 03")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 19 11 fa 00 03")));
         }
 
         [Test]
         public void Encode_GroupJid()
         {
             var node = Node("iq", new() { ["to"] = "120363264521029662@g.us" });
-            // 18 digits -> 9 packed bytes; g.us is token 19 (0x13)
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 1e 0e fa ff 09 12 03 63 26 45 21 02 96 62 13")));
+            // 18 digits -> 9 packed bytes; g.us is token 28 (0x1c)
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 19 11 fa ff 09 12 03 63 26 45 21 02 96 62 1c")));
         }
 
         [Test]
@@ -130,14 +130,14 @@ namespace BaileysCSharp.Tests.WABinary
         {
             var node = Node("iq", new() { ["to"] = "27665245067:12@s.whatsapp.net" });
             // AD_JID, domain type 0, device 12, user
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 1e 0e f7 00 0c ff 86 27 66 52 45 06 7f")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 19 11 f7 00 0c ff 86 27 66 52 45 06 7f")));
         }
 
         [Test]
         public void Encode_LidDeviceJid_UsesDomainType1()
         {
             var node = Node("iq", new() { ["to"] = "123:5@lid" });
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 1e 0e f7 01 05 ff 82 12 3f")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 19 11 f7 01 05 ff 82 12 3f")));
         }
 
         [Test]
@@ -145,21 +145,21 @@ namespace BaileysCSharp.Tests.WABinary
         {
             // odd length: high bit of the length byte set, last nibble padded with 0xf
             Assert.That(Encode(Node("iq", new() { ["id"] = "46858.8451-10" })),
-                Is.EqualTo(Hex("00 f8 03 1e 08 ff 87 46 85 8b 84 51 a1 0f")));
+                Is.EqualTo(Hex("00 f8 03 19 08 ff 87 46 85 8b 84 51 a1 0f")));
             // even length
             Assert.That(Encode(Node("iq", new() { ["id"] = "1234" })),
-                Is.EqualTo(Hex("00 f8 03 1e 08 ff 02 12 34")));
+                Is.EqualTo(Hex("00 f8 03 19 08 ff 02 12 34")));
         }
 
         [Test]
         public void Encode_PackedHexString_OddEvenAndCase()
         {
             Assert.That(Encode(Node("iq", new() { ["id"] = "DEADBEEF" })),
-                Is.EqualTo(Hex("00 f8 03 1e 08 fb 04 de ad be ef")));
+                Is.EqualTo(Hex("00 f8 03 19 08 fb 04 de ad be ef")));
             Assert.That(Encode(Node("iq", new() { ["id"] = "deadbeef" })),
-                Is.EqualTo(Hex("00 f8 03 1e 08 fb 04 de ad be ef")), "lower case hex packs identically");
+                Is.EqualTo(Hex("00 f8 03 19 08 fb 04 de ad be ef")), "lower case hex packs identically");
             Assert.That(Encode(Node("iq", new() { ["id"] = "ABC" })),
-                Is.EqualTo(Hex("00 f8 03 1e 08 fb 82 ab cf")));
+                Is.EqualTo(Hex("00 f8 03 19 08 fb 82 ab cf")));
         }
 
         [Test]
@@ -180,7 +180,7 @@ namespace BaileysCSharp.Tests.WABinary
         public void Encode_RawStringAttribute_Binary8()
         {
             var bytes = Encode(Node("iq", new() { ["id"] = "hello world" }));
-            Assert.That(bytes, Is.EqualTo(Hex("00 f8 03 1e 08 fc 0b") .Concat(Utf8("hello world")).ToArray()));
+            Assert.That(bytes, Is.EqualTo(Hex("00 f8 03 19 08 fc 0b") .Concat(Utf8("hello world")).ToArray()));
         }
 
         [Test]
@@ -206,7 +206,7 @@ namespace BaileysCSharp.Tests.WABinary
             var children = Enumerable.Range(0, 300).Select(_ => new BinaryNode("to")).ToArray();
             var bytes = Encode(new BinaryNode("iq", children));
             // list(2) iq, list16(300 = 0x012c), then 300 x [f8 01 0e]
-            Assert.That(bytes[..7], Is.EqualTo(Hex("00 f8 02 1e f9 01 2c")));
+            Assert.That(bytes[..7], Is.EqualTo(Hex("00 f8 02 19 f9 01 2c")));
             Assert.That(bytes, Has.Length.EqualTo(7 + 300 * 3));
         }
 
@@ -214,7 +214,7 @@ namespace BaileysCSharp.Tests.WABinary
         public void Encode_EmptyKeyAttributesAreSkipped()
         {
             var node = Node("iq", new() { [""] = "ignored", ["type"] = "get" });
-            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 1e 04 31")));
+            Assert.That(Encode(node), Is.EqualTo(Hex("00 f8 03 19 04 29")));
         }
 
         // ------------------------------------------------------------------ round trips
@@ -362,12 +362,12 @@ namespace BaileysCSharp.Tests.WABinary
         {
             var node = new BinaryNode("iq", new BinaryNode[]
             {
-                new("a") { content = new byte[300] },
-                new("b") { content = new byte[] { 1 } },
-                new("c") { attrs = { ["id"] = "42" } },
+                new("sibling-a") { content = new byte[300] },
+                new("sibling-b") { content = new byte[] { 1 } },
+                new("sibling-c") { attrs = { ["id"] = "42" } },
             });
             var children = (BinaryNode[])RoundTrip(node).content!;
-            Assert.That(children.Select(c => c.tag), Is.EqualTo(new[] { "a", "b", "c" }));
+            Assert.That(children.Select(c => c.tag), Is.EqualTo(new[] { "sibling-a", "sibling-b", "sibling-c" }));
             Assert.That(children[2].attrs["id"], Is.EqualTo("42"));
         }
 
@@ -401,8 +401,8 @@ namespace BaileysCSharp.Tests.WABinary
         [Test]
         public void CapturedPairSuccessFrame_ReEncodesToIdenticalBytes()
         {
-            // Real frame captured from a WhatsApp session (iq result carrying a pair-device-sign child). decode -> encode must reproduce it exactly.
-            var frame = Convert.FromBase64String("APgIHg76AAMEFAj/hTCIKJVv+AH4AvwQcGFpci1kZXZpY2Utc2lnbvgB+AT8D2RldmljZS1pZGVudGl0efwJa2V5LWluZGV4/wFB/JgKEgj9/uewAhD4h7itBhgpIAAoABpApzrqAU8tQpwaIFVQeg5azu2ZEbAtsNiJlJzEi7MDq1A61gTkVWy6MRrKbiiw6JCG1F0t/PP6BI6kM8hqzQD5BSJAtHkqkFvLxlN78cHNCqZ8UYHC9ZS4xol5fyU5srBbmaPxHULG/MDtyRueqZYel6VN1uCf19HZvkYER2TUlPxUgw==");
+            // Real frame captured from a WhatsApp session (iq result carrying a pair-device-sign child), transcoded from the v2 token dictionary to the v3 dictionary. decode -> encode must reproduce it exactly.
+            var frame = Convert.FromBase64String("APgIGRH6AAMEFAj/hTCIKJVv+AH4AvwQcGFpci1kZXZpY2Utc2lnbvgB+ATmUO6u/JgKEgj9/uewAhD4h7itBhgpIAAoABpApzrqAU8tQpwaIFVQeg5azu2ZEbAtsNiJlJzEi7MDq1A61gTkVWy6MRrKbiiw6JCG1F0t/PP6BI6kM8hqzQD5BSJAtHkqkFvLxlN78cHNCqZ8UYHC9ZS4xol5fyU5srBbmaPxHULG/MDtyRueqZYel6VN1uCf19HZvkYER2TUlPxUgw==");
             var node = Decode(frame);
 
             Assert.That(node.tag, Is.EqualTo("iq"));
@@ -433,7 +433,7 @@ namespace BaileysCSharp.Tests.WABinary
                 }
             };
 
-            Assert.That(Convert.ToBase64String(Encode(iq)), Is.EqualTo("APgKHg76AAMEMRmyCP+HRoWLhFGhD/gB+Ayy/ANzaWT/BkaFi4RRqZGgWs/RT7cL+AL4AqD4AfgDKE0z+AJu+AL4AxAP+v+GJ2ZSRQZ/A/gDEA/6/4YneXeYF58D"));
+            Assert.That(Convert.ToBase64String(Encode(iq)), Is.EqualTo("APgKGRH6AAMEKRZ5CP+HRoWLhFGhD/gB+Ax5/ANzaWT/BkaFi4RRqWptYZuPLX0T+AL4Am34AfgDD1RF+AJx+AL4Aw4M+v+GJ2ZSRQZ/A/gDDgz6/4YneXeYF58D"));
         }
 
         // ------------------------------------------------------------------ known gaps vs Baileys
