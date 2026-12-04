@@ -4,24 +4,33 @@ using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Types.Groups;
 using BaileysCSharp.Core.Types.Messages;
-using BaileysCSharp.Core.Utils;
-using BaileysCSharp.Core.Utils.Extensions;
 using Google.Protobuf;
 using LiteDB;
 using Proto;
-using static BaileysCSharp.Core.Utils.JidUtils;
 
 namespace BaileysCSharp.Core.Store
 {
     /// <summary>
-    /// Optional LiteDB cache of chats, contacts, messages and group metadata, fed from the socket's events. The socket does not need it:
-    /// wire it up with <see cref="Bind(EventEmitter)"/> and, for retries and group sends, <c>SocketConfig.GetMessage</c> /
-    /// <c>CachedGroupMetadata</c> (<see cref="GetMessageAsync"/>, <see cref="GetGroupMetadataAsync"/>) and <c>SocketConfig.StateReader</c>.
-    /// One store instance can be bound to successive sockets (for example by a supervisor); it is owned and disposed by the application.
+    /// Optional LiteDB cache of chats, contacts, messages and group metadata. It is a pure consumer of the socket's events (Baileys v7: the
+    /// application persists from <c>ev.process</c>): <see cref="Bind(EventEmitter)"/> subscribes one batch handler that applies every
+    /// consolidated batch inside a single LiteDB transaction, and the store never emits events back into the socket. Nothing is loaded into
+    /// memory up front: reads query LiteDB by id or index. Wire it up with <see cref="Bind(EventEmitter)"/> and, for retries and group sends,
+    /// <c>SocketConfig.GetMessage</c> / <c>CachedGroupMetadata</c> (<see cref="GetMessageAsync"/>, <see cref="GetGroupMetadataAsync"/>) and
+    /// <c>SocketConfig.StateReader</c>. One store instance can be bound to successive sockets (for example by a supervisor); it is owned and
+    /// disposed by the application.
+    /// <para>
+    /// Unread counts follow Baileys' own in-memory store: <c>chats.upsert</c> / history carry absolute counts; in <c>chats.update</c> a positive
+    /// <c>UnreadCount</c> is a delta added to the stored count (what <c>processMessage</c> emits: +1 per unread message, Baileys
+    /// <c>process-message.ts</c> line 318, merged by <c>concatChats</c> in the event buffer), a zero or negative one ("read" / "marked unread") is assigned and
+    /// zero (read) is assigned, and null means "not part of this update" (<c>ChatModel.UnreadCount</c> is <c>long?</c>).
+    /// </para>
     /// </summary>
     public class LiteDbStore : ISocketStateReader, IDisposable
     {
         public const string DatabaseFileName = "store.db";
+
+        /// <summary>A checkpoint (journal flushed into the data file) is taken after this many written documents.</summary>
+        private const int CheckpointEveryWrites = 1000;
 
         private readonly object locker = new();
         private readonly LiteDatabase database;
@@ -32,8 +41,7 @@ namespace BaileysCSharp.Core.Store
         private readonly LiteDbCollection<GroupMetadataModel> groupMetaData;
 
         private IDisposable? binding;
-        private bool changes = true;
-        private System.Threading.Timer? checkPoint;
+        private int writesSinceCheckpoint;
         private bool disposed;
 
         public ConnectionState State { get; set; }
@@ -53,7 +61,9 @@ namespace BaileysCSharp.Core.Store
             messages = new LiteDbCollection<MessageModel>(database);
             groupMetaData = new LiteDbCollection<GroupMetadataModel>(database);
 
-            StartTimer();
+            chats.EnsureIndex(x => x.ConversationTimestamp);
+            messages.EnsureIndex(x => x.RemoteJid);
+            messages.EnsureIndex(x => x.MessageDate);
         }
 
         /// <summary>Subscribes the store to the emitter's events. Disposing the result (or binding another emitter) unsubscribes.</summary>
@@ -64,8 +74,9 @@ namespace BaileysCSharp.Core.Store
                 binding?.Dispose();
                 EV = ev;
 
-                // one batch subscription: a consolidated flush is applied in Baileys' event order, one callback per flush
-                var processing = ev.Process(HandleBatch, new SubscriptionOptions(Name: "LiteDbStore"));
+                // one batch subscription: a consolidated flush is applied in Baileys' event order, one transaction per flush.
+                // A failing batch is rolled back and the error is logged by the emitter; later batches are still applied.
+                var processing = ev.Process(ApplyBatch, new SubscriptionOptions(Name: "LiteDbStore"));
 
                 var current = binding = new Subscription(() =>
                 {
@@ -87,370 +98,265 @@ namespace BaileysCSharp.Core.Store
             database.Dispose();
         }
 
-        private void HandleBatch(EventBatch batch)
-        {
-            // the order of a consolidated batch (history, chats, messages, contacts, groups) is the order Baileys applies it in
-            if (batch.ConnectionUpdate is { } connection) Connection_Update(connection);
-            if (batch.MessagingHistorySet is { } history) MessageHistory_Set(null, new[] { history });
-            if (batch.ChatsUpsert is { Count: > 0 } chatUpserts) Chats_Upsert(null, chatUpserts.ToArray());
-            if (batch.ChatsUpdate is { Count: > 0 } chatUpdates) Chats_Update(null, chatUpdates.ToArray());
-            if (batch.ChatsDelete is { Count: > 0 } chatDeletes) Chats_Delete(null, chatDeletes.Select(id => new ChatModel { ID = id }).ToArray());
-            if (batch.MessagesUpsert is { } upserted) Message_Upsert(null, upserted);
-            if (batch.MessagesUpdate is { } messageUpdates)
-            {
-                var full = messageUpdates.Where(x => x.Snapshot != null).Select(x => x.Snapshot!).ToArray();
-                if (full.Length > 0) Message_Update(null, full);
-            }
-            if (batch.MessagesDelete is MessagesDeleteKeys deleted && deleted.Keys.Count > 0)
-                Message_Delete(null, deleted.Keys.Select(key => new WebMessageInfo { Key = key }).ToArray());
-            if (batch.ContactsUpsert is { Count: > 0 } contactUpserts) Contacts_Upsert(null, contactUpserts.ToArray());
-            if (batch.ContactsUpdate is { Count: > 0 } contactUpdates) Contacts_Update(null, contactUpdates.ToArray());
-            if (batch.Get(BaileysEvents.GroupsUpsert) is { } groupUpserts) foreach (var group in groupUpserts) Group_Upsert(null, group);
-            if (batch.GroupsUpdate is { } groupUpdates) foreach (var group in groupUpdates) Group_Update(null, group);
-            if (batch.Get(BaileysEvents.GroupParticipantsUpdate) is { } participant) GroupParticipant_Update(null, participant);
-        }
-
-        private void GroupParticipant_Update(object? sender, GroupParticipantUpdateModel e)
+        /// <summary>
+        /// Applies one batch atomically: every change of the batch or none (the transaction is rolled back and the exception rethrown).
+        /// The order of a consolidated batch (history, chats, messages, contacts, groups) is the order Baileys applies it in.
+        /// </summary>
+        internal void ApplyBatch(EventBatch batch)
         {
             lock (locker)
             {
-                var group = groupMetaData.FindByID(e.Jid);
-                if (group == null) return;
+                if (disposed)
+                    return;
 
-                var participants = (group.Participants ?? []).ToList();
-                var existing = participants.FirstOrDefault(x => x.ID == e.Participant);
-                switch (e.Action)
+                var writes = 0;
+                database.BeginTrans();
+                try
                 {
-                    case "add":
-                        if (existing == null) participants.Add(new GroupParticipantModel { ID = e.Participant });
-                        break;
-                    case "remove":
-                        if (existing != null) participants.Remove(existing);
-                        break;
-                    case "promote":
-                        if (existing != null) existing.ParticipantType = "admin";
-                        break;
-                    case "demote":
-                        if (existing != null) existing.ParticipantType = null;
-                        break;
-                    default:
-                        return;
+                    if (batch.ConnectionUpdate is { } connection) connection.ApplyTo(State);
+                    if (batch.MessagingHistorySet is { } history) writes += MessageHistorySet(history);
+                    if (batch.ChatsUpsert is { Count: > 0 } chatUpserts) writes += ChatsUpsert(chatUpserts);
+                    if (batch.ChatsUpdate is { Count: > 0 } chatUpdates) writes += ChatsUpdate(chatUpdates);
+                    if (batch.ChatsDelete is { Count: > 0 } chatDeletes) writes += ChatsDelete(chatDeletes);
+                    if (batch.MessagesUpsert is { } upserted) writes += MessagesUpsert(upserted);
+                    if (batch.MessagesUpdate is { Count: > 0 } messageUpdates) writes += MessagesUpdate(messageUpdates);
+                    if (batch.MessagesDelete is { } deleted) writes += MessagesDelete(deleted);
+                    if (batch.ContactsUpsert is { Count: > 0 } contactUpserts) writes += ContactsUpsert(contactUpserts);
+                    if (batch.ContactsUpdate is { Count: > 0 } contactUpdates) writes += ContactsUpdate(contactUpdates);
+                    if (batch.Get(BaileysEvents.GroupsUpsert) is { } groupUpserts) writes += GroupsUpsert(groupUpserts);
+                    if (batch.GroupsUpdate is { } groupUpdates) writes += GroupsUpsert(groupUpdates);
+                    if (batch.Get(BaileysEvents.GroupParticipantsUpdate) is { } participant) writes += GroupParticipantUpdate(participant);
+
+                    database.Commit();
                 }
-                group.Participants = participants.ToArray();
-                group.Size = (ulong)participants.Count;
-                groupMetaData.Upsert([group]);
-            }
-        }
-
-        private void Group_Upsert(object? sender, GroupMetadataModel e)
-        {
-            lock (locker)
-            {
-                groupMetaData.Upsert([e]);
-            }
-        }
-
-        private void Group_Update(object? sender, GroupMetadataModel e)
-        {
-            lock (locker)
-            {
-                // updates carry the full group object (see ProcessMessageUtil), so the stored one is replaced
-                groupMetaData.Upsert([e]);
-            }
-        }
-
-        private void Chats_Delete(object? sender, ChatModel[] e)
-        {
-            lock (locker)
-            {
-                changes = true;
-                foreach (var deleted in e)
+                catch
                 {
-                    var existing = chats.FindByID(deleted.ID);
-                    if (existing != null) chats.Delete(existing);
+                    try { database.Rollback(); } catch (Exception ex) { Logger.Debug(new { ex.Message }, "store rollback failed"); }
+                    throw;
                 }
+
+                CountWrites(writes);
             }
         }
 
-        private void Chats_Update(object? sender, ChatModel[] e)
+        private void CountWrites(int writes)
         {
-            lock (locker)
-            {
-                changes = true;
-                foreach (var update in e)
-                {
-                    var existing = GetChat(update.ID);
-                    if (existing != null)
-                    {
-                        existing.Update(update);
-                        chats.Update(existing);
-                    }
-                }
-            }
-        }
-
-        private void Chats_Upsert(object? sender, ChatModel[] e)
-        {
-            lock (locker)
-            {
-                changes = true;
-                chats.Upsert(e);
-            }
-        }
-
-        private void Receipt_Upsert(object? sender, MessageReceipt[] e)
-        {
-            List<MessageReceipt> updates = new List<MessageReceipt>();
-
-            lock (locker)
-            {
-                foreach (var item in e)
-                {
-                    var msg = GetMessage(item.MessageID);
-                    if (msg != null)
-                    {
-                        msg.Receipts = msg.Receipts ?? new List<MessageReceipt>();
-
-                        var info = msg.ToMessageInfo();
-
-                        var receipt = info.UserReceipt.FirstOrDefault(x => x.UserJid == item.RemoteJid);
-                        if (receipt == null)
-                        {
-                            receipt = new UserReceipt()
-                            {
-                                UserJid = item.RemoteJid
-                            };
-                            info.UserReceipt.Add(receipt);
-                        }
-
-                        switch (item.Status)
-                        {
-                            case WebMessageInfo.Types.Status.ServerAck:
-                            case WebMessageInfo.Types.Status.DeliveryAck:
-                                if (!receipt.HasReceiptTimestamp)
-                                {
-                                    receipt.ReceiptTimestamp = item.Time;
-                                }
-                                break;
-                            case WebMessageInfo.Types.Status.Read:
-                                receipt.ReadTimestamp = item.Time;
-                                break;
-                            case WebMessageInfo.Types.Status.Played:
-                                receipt.PlayedTimestamp = item.Time;
-                                break;
-                            default:
-                                break;
-                        }
-
-                        var jid = JidEncode(JidDecode(item.RemoteJid)?.User ?? "", "s.whatsapp.net");
-
-                        if (!msg.Receipts.Any(x => x.RemoteJid == jid && x.Status == item.Status))
-                        {
-                            var recpt = new MessageReceipt()
-                            {
-                                MessageID = item.MessageID,
-                                RemoteJid = jid,
-                                Status = item.Status,
-                                Time = item.Time,
-                            };
-                            updates.Add(recpt);
-                            msg.Receipts.Add(recpt);
-                        }
-
-                        msg.Message = info.ToByteArray();
-
-                        messages.Update(msg);
-                    }
-                }
-            }
-
-            if (updates.Count > 0)
-                EV?.Emit(EmitType.Update, updates.ToArray());
-        }
-
-        private void Message_Delete(object? sender, WebMessageInfo[] e)
-        {
-            lock (locker)
-            {
-                foreach (var item in e)
-                {
-                    var existing = item.Key?.Id == null ? null : messages.FindByID(item.Key.Id);
-                    if (existing != null) messages.Delete(existing);
-                }
-            }
-        }
-
-        private void Message_Update(object? sender, WebMessageInfo[] e)
-        {
-            lock (locker)
-            {
-                foreach (var item in e)
-                {
-                    var msg = GetMessage(item.Key.Id);
-                    if (msg != null)
-                    {
-                        msg.Message = item.ToByteArray();
-                        messages.Update(msg);
-                    }
-                }
-            }
-        }
-
-        private void Message_Upsert(object? sender, MessageEventModel e)
-        {
-            var emits = new List<Action>();
-            lock (locker)
-            {
-                var item = e;
-                switch (item.Type)
-                {
-                    case MessageEventType.Append:
-                    case MessageEventType.Notify:
-                        foreach (var msg in item.Messages)
-                        {
-                            var jid = JidUtils.JidNormalizedUser(msg.Key.RemoteJid);
-                            messages.Upsert([new MessageModel(msg)]);
-
-                            var chat = GetChat(jid);
-                            if (chat != null)
-                            {
-                                chat.UnreadCount++;
-                                chat.ConversationTimestamp = msg.MessageTimestamp;
-                                emits.Add(() => EV?.Emit(EmitType.Update, chat));
-                            }
-                            else
-                            {
-                                var created = new ChatModel()
-                                {
-                                    ID = jid,
-                                    ConversationTimestamp = msg.MessageTimestamp,
-                                    UnreadCount = 1
-                                };
-                                emits.Add(() => EV?.Emit(EmitType.Upsert, created));
-                            }
-
-                        }
-                        break;
-                    default:
-                        break;
-                }
-            }
-            // emitted outside the lock: handlers (including this store's own) take it again
-            foreach (var emit in emits) emit();
-        }
-
-        private void Contacts_Upsert(object? sender, ContactModel[] e)
-        {
-            lock (locker)
-            {
-                ContactsUpsert(e.ToList(), replaceExisting: true);
-            }
-        }
-
-        private void Contacts_Update(object? sender, ContactModel[] e)
-        {
-            if (e == null || e.Length == 0)
+            writesSinceCheckpoint += writes;
+            if (writesSinceCheckpoint < CheckpointEveryWrites)
                 return;
-            lock (locker)
-            {
-                changes = true;
-                var ContactsWithName = e.Where(x => !(string.IsNullOrEmpty(x.Name) || string.IsNullOrWhiteSpace(x.Name))).ToList();
-                List<ContactModel> toAdd = new List<ContactModel>();
-                foreach (var item in ContactsWithName)
-                {
-                    if (!toAdd.Any(x => x.ID == item.ID))
-                    {
-                        toAdd.Add(item);
-                    }
 
-                }
-                contacts.InsertBulk(toAdd);
+            writesSinceCheckpoint = 0;
+            try
+            {
+                database.Checkpoint();
             }
-
-        }
-
-        private void Connection_Update(ConnectionUpdate e)
-        {
-            e.ApplyTo(State);
-        }
-
-        private void MessageHistory_Set(object? sender, MessageHistoryModel[] e)
-        {
-            foreach (var item in e)
+            catch (Exception ex)
             {
-                lock (locker)
-                {
-                    changes = true;
-                    if (item.IsLatest)
-                    {
-                        chats.DeleteAll();
-                        messages.DeleteAll();
-                    }
-                    var chatsAdded = chats.InsertIfAbsent(item.Chats);
-                    Logger.Debug(new { chatsAdded = chatsAdded.Select(x => x.ID) }, "synced chats");
-
-                    var oldContacts = ContactsUpsert(item.Contacts, replaceExisting: false);
-                    if (item.IsLatest)
-                    {
-                        foreach (var contact in oldContacts)
-                        {
-                            var deleted = contacts.Delete(contact);
-                        }
-                    }
-
-                    Logger.Debug(new { deletedContacts = item.IsLatest ? oldContacts.Length : 0, Contacts = item.Contacts.Select(x => new { x.ID, x.Name }) }, "synced contacts");
-
-                    var newMessages = new List<MessageModel>();
-                    foreach (var msg in item.Messages)
-                    {
-                        newMessages.Add(new MessageModel(msg));
-                    }
-                    messages.InsertIfAbsent(newMessages);
-
-                    Logger.Debug(new { messages = item.Messages.Count }, "synced messages");
-                }
+                Logger.Debug(new { ex.Message }, "store checkpoint failed");
             }
         }
 
-        private ContactModel[] ContactsUpsert(List<ContactModel> newContacts, bool replaceExisting)
+        // ---- chats ---------------------------------------------------------------------------------------------------------
+
+        private int ChatsUpsert(IReadOnlyList<ChatModel> upserts)
         {
-            var oldContacts = newContacts.ToList();
-            List<ContactModel> toAdd = new List<ContactModel>();
-            foreach (var item in newContacts)
-            {
-                if (!toAdd.Any(x => x.ID == item.ID))
-                {
-                    toAdd.Add(item);
-                }
-                oldContacts.Remove(item);
-            }
-            if (replaceExisting)
-                contacts.Upsert(toAdd);
-            else
-                contacts.InsertBulk(toAdd);
-            return oldContacts.ToArray();
+            // an upsert is absolute (history / absorbed updates already summed by the event buffer): it replaces the stored chat
+            chats.Upsert(upserts);
+            return upserts.Count;
         }
 
-        private void OnCheckpoint(object? state)
+        private int ChatsUpdate(IReadOnlyList<ChatModel> updates)
         {
-            lock (locker)
+            foreach (var update in updates)
             {
-                if (changes && !disposed)
+                var existing = chats.FindByID(update.ID);
+                if (existing == null)
                 {
-                    try
-                    {
-                        database.Checkpoint();
-                    }
-                    catch (Exception ex)
-                    {
-                        Logger.Debug(new { ex.Message }, "store checkpoint failed");
-                    }
+                    // an update for a chat we have never seen (for example the first message of a new chat) creates it
+                    existing = ModelMerge.Copy(update);
+                    existing.ID = update.ID;
+                    chats.Upsert([existing]);
+                    continue;
                 }
-                changes = false;
+
+                ApplyChatUpdate(existing, update);
+                chats.Update(existing);
+            }
+            return updates.Count;
+        }
+
+        /// <summary>Baileys in-memory store <c>chats.update</c> semantics for the unread counter (positive = delta, 0 / negative = assigned, null = untouched); other members overlay.</summary>
+        internal static void ApplyChatUpdate(ChatModel existing, ChatModel update)
+        {
+            var unread = existing.UnreadCount;
+            if (update.UnreadCount is { } u)
+                unread = u > 0 ? Math.Max(existing.UnreadCount ?? 0, 0) + u : u;
+
+            ModelMerge.Overlay(existing, update);
+            existing.UnreadCount = unread;
+        }
+
+        private int ChatsDelete(IReadOnlyList<string> ids)
+        {
+            foreach (var id in ids)
+                chats.Delete(id);
+            return ids.Count;
+        }
+
+        // ---- messages ------------------------------------------------------------------------------------------------------
+
+        private int MessagesUpsert(MessageEventModel e)
+        {
+            if (e.Type != MessageEventType.Append && e.Type != MessageEventType.Notify)
+                return 0;
+
+            messages.Upsert(e.Messages.Select(m => new MessageModel(m)));
+            return e.Messages.Length;
+        }
+
+        private int MessagesUpdate(IReadOnlyList<MessageUpdate> updates)
+        {
+            var count = 0;
+            foreach (var item in updates)
+            {
+                var id = item.Key?.Id;
+                var stored = id == null ? null : messages.FindByID(id);
+                if (stored == null)
+                    continue;
+
+                WebMessageInfo info;
+                if (item.Snapshot != null)
+                {
+                    info = item.Snapshot;
+                }
+                else if (item.Update != null)
+                {
+                    info = stored.ToMessageInfo();
+                    var u = item.Update;
+                    if (u.Message != null) info.Message = u.Message;
+                    if (u.MessageStubType.HasValue) info.MessageStubType = u.MessageStubType.Value;
+                    if (u.Status.HasValue) info.Status = u.Status.Value;
+                    if (u.Starred.HasValue) info.Starred = u.Starred.Value;
+                }
+                else
+                {
+                    continue;
+                }
+
+                stored.Message = info.ToByteArray();
+                messages.Update(stored);
+                count++;
+            }
+            return count;
+        }
+
+        private int MessagesDelete(MessagesDelete e)
+        {
+            switch (e)
+            {
+                case MessagesDeleteKeys keys:
+                    foreach (var key in keys.Keys)
+                    {
+                        if (key?.Id != null) messages.Delete(key.Id);
+                    }
+                    return keys.Keys.Count;
+                case MessagesDeleteAll all:
+                    return messages.DeleteMany(x => x.RemoteJid == all.Jid);
+                default:
+                    return 0;
             }
         }
 
-        // ---- reads -------------------------------------------------------------------------------------------------------
+        // ---- contacts ------------------------------------------------------------------------------------------------------
+
+        private int ContactsUpsert(IReadOnlyList<ContactModel> items)
+        {
+            contacts.Upsert(items.GroupBy(x => x.ID).Select(g => g.Last()));
+            return items.Count;
+        }
+
+        private int ContactsUpdate(IReadOnlyList<ContactModel> items)
+        {
+            var count = 0;
+            foreach (var item in items)
+            {
+                var existing = contacts.FindByID(item.ID);
+                if (existing != null)
+                {
+                    ModelMerge.Overlay(existing, item);
+                    contacts.Update(existing);
+                    count++;
+                }
+                else if (!string.IsNullOrWhiteSpace(item.Name))
+                {
+                    // unknown contact with a name: keep it (a nameless update of an unknown contact carries nothing worth storing)
+                    contacts.Upsert([item]);
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        // ---- groups --------------------------------------------------------------------------------------------------------
+
+        private int GroupsUpsert(IReadOnlyList<GroupMetadataModel> items)
+        {
+            // updates carry the full group object (see ProcessMessageUtil), so the stored one is replaced
+            groupMetaData.Upsert(items);
+            return items.Count;
+        }
+
+        private int GroupParticipantUpdate(GroupParticipantUpdateModel e)
+        {
+            var group = groupMetaData.FindByID(e.Jid);
+            if (group == null) return 0;
+
+            var participants = (group.Participants ?? []).ToList();
+            var existing = participants.FirstOrDefault(x => x.ID == e.Participant);
+            switch (e.Action)
+            {
+                case "add":
+                    if (existing == null) participants.Add(new GroupParticipantModel { ID = e.Participant });
+                    break;
+                case "remove":
+                    if (existing != null) participants.Remove(existing);
+                    break;
+                case "promote":
+                    if (existing != null) existing.ParticipantType = "admin";
+                    break;
+                case "demote":
+                    if (existing != null) existing.ParticipantType = null;
+                    break;
+                default:
+                    return 0;
+            }
+            group.Participants = participants.ToArray();
+            group.Size = (ulong)participants.Count;
+            groupMetaData.Upsert([group]);
+            return 1;
+        }
+
+        // ---- history -------------------------------------------------------------------------------------------------------
+
+        private int MessageHistorySet(MessageHistoryModel item)
+        {
+            if (item.IsLatest)
+            {
+                chats.DeleteAll();
+                messages.DeleteAll();
+            }
+
+            var chatsAdded = chats.InsertIfAbsent(item.Chats);
+            Logger.Debug(new { chatsAdded = chatsAdded.Select(x => x.ID) }, "synced chats");
+
+            var contactsAdded = contacts.InsertIfAbsent(item.Contacts);
+            var messagesAdded = messages.InsertIfAbsent(item.Messages.Select(m => new MessageModel(m)));
+            Logger.Debug(new { chats = chatsAdded.Length, contacts = contactsAdded.Length, messages = messagesAdded.Length }, "synced history");
+
+            return chatsAdded.Length + contactsAdded.Length + messagesAdded.Length;
+        }
+
+        // ---- reads (all query LiteDB; nothing is held in memory) ---------------------------------------------------------------
 
         /// <summary>For <c>SocketConfig.GetMessage</c>: the stored message with this key's id, or null.</summary>
         public Task<Message?> GetMessageAsync(MessageKey key, CancellationToken ct = default)
@@ -480,6 +386,32 @@ namespace BaileysCSharp.Core.Store
             lock (locker)
             {
                 return messages.FindByID(key);
+            }
+        }
+
+        /// <summary>A page of the messages of one chat, newest first (uses the <c>RemoteJid</c> index).</summary>
+        public List<MessageModel> GetMessages(string remoteJid, int skip = 0, int take = 50)
+        {
+            lock (locker)
+            {
+                return messages.Page(x => x.RemoteJid == remoteJid, x => x.MessageDate, descending: true, skip, take);
+            }
+        }
+
+        public long CountMessages(string remoteJid)
+        {
+            lock (locker)
+            {
+                return messages.Count(x => x.RemoteJid == remoteJid);
+            }
+        }
+
+        /// <summary>A page of chats, most recently active first (uses the <c>ConversationTimestamp</c> index).</summary>
+        public List<ChatModel> GetChats(int skip = 0, int take = 50)
+        {
+            lock (locker)
+            {
+                return chats.Page<ulong>(null, x => x.ConversationTimestamp, descending: true, skip, take);
             }
         }
 
@@ -523,10 +455,10 @@ namespace BaileysCSharp.Core.Store
             }
         }
 
+        /// <summary>Kept for compatibility: checkpoints are now taken after a number of writes, there is no timer.</summary>
+        [Obsolete("The store checkpoints after a number of writes; there is no timer to start.")]
         public void StartTimer()
         {
-            checkPoint?.Dispose();
-            checkPoint = new System.Threading.Timer(OnCheckpoint, null, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(30));
         }
 
         public void DisposeDb()
@@ -535,10 +467,15 @@ namespace BaileysCSharp.Core.Store
             {
                 if (disposed) return;
                 binding?.Dispose();
-                changes = true;
-                OnCheckpoint(null);
                 disposed = true;
-                checkPoint?.Dispose();
+                try
+                {
+                    database.Checkpoint();
+                }
+                catch (Exception ex)
+                {
+                    Logger.Debug(new { ex.Message }, "store checkpoint failed");
+                }
                 database.Dispose();
             }
         }

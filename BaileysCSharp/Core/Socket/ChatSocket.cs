@@ -24,11 +24,18 @@ namespace BaileysCSharp.Core.Socket
             base.Dispose(disposing);
             if (disposing)
             {
+                connectionTap?.Dispose();
+                syncState.Dispose();
                 processingMutex.Dispose();
             }
         }
 
         protected ProcessingMutex processingMutex;
+
+        /// <summary>Baileys' <c>syncState</c>: Connecting, AwaitingInitialSync, Syncing, Online.</summary>
+        private readonly SyncStateMachine syncState;
+
+        internal SyncPhase SyncPhase => syncState.Phase;
 
         public ChatSocket([NotNull] SocketConfig config) : base(config)
         {
@@ -37,39 +44,49 @@ namespace BaileysCSharp.Core.Socket
             events["CB:chatstate"] = HandlePresenceUpdate;
             events["CB:ib,,dirty"] = HandleDirtyUpdate;
 
+            syncState = new SyncStateMachine(
+                EV,
+                () => Creds,
+                config.TimeProvider,
+                Logger,
+                ShouldSyncHistoryMessage,
+                () => ResyncAppState(ALL_WA_PATCH_NAMES, true),
+                OnUnexpectedError);
+
             connectionTap = EV.OnSync(BaileysEvents.ConnectionUpdate, Connection_Update);
         }
 
         private IDisposable? connectionTap;
 
         // runs inline on the emitting thread (like Baileys ev.on), so buffering starts before the next event is emitted
-        private async void Connection_Update(ConnectionUpdate e)
+        private void Connection_Update(ConnectionUpdate e)
         {
-            // .NET event handlers cannot return a Task: this is the only async void left in the connection path, so it must never throw
             try
             {
-                var arg = e;
-                if (arg.Connection == WAConnectionState.Open)
+                if (e.Connection == WAConnectionState.Close)
+                {
+                    syncState.HandleConnectionUpdate(e);
+                    return;
+                }
+
+                if (e.Connection == WAConnectionState.Open)
                 {
                     if (SocketConfig.FireInitQueries)
                     {
-                        await ExecuteInitQueries();
+                        FireAndForget(ExecuteInitQueries, "init queries");
                     }
 
-                    SendPresenceUpdate(SocketConfig.MarkOnlineOnConnect ? WAPresence.Available : WAPresence.Unavailable);
-
-                }
-                if (arg.ReceivedPendingNotifications == true)
-                {
-                    // if we don't have the app state key
-                    // we keep buffering events until we finally have
-                    // the key and can sync the messages
-                    if (Creds?.MyAppStateKeyId == null && !SocketConfig.Mobile)
+                    try
                     {
-                        EV.Buffer();
-                        NeedToFlushWithAppStateSync = true;
+                        SendPresenceUpdate(SocketConfig.MarkOnlineOnConnect ? WAPresence.Available : WAPresence.Unavailable);
+                    }
+                    catch (Exception ex)
+                    {
+                        OnUnexpectedError(ex, "presence update requests");
                     }
                 }
+
+                syncState.HandleConnectionUpdate(e);
             }
             catch (Exception ex)
             {
@@ -77,8 +94,20 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
-        private bool PendingAppStateSync { get; set; } = false;
-        private bool NeedToFlushWithAppStateSync { get; set; } = false;
+        private void FireAndForget(Func<Task> work, string identifier)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await work().ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    OnUnexpectedError(ex, identifier);
+                }
+            });
+        }
 
         protected virtual async Task<bool> HandleDirtyUpdate(BinaryNode node)
         {
@@ -149,18 +178,14 @@ namespace BaileysCSharp.Core.Socket
                 && Constants.PROCESSABLE_HISTORY_TYPES.Contains(historyMsg.SyncType))
                 : false;
 
-            if (historyMsg != null && Creds?.MyAppStateKeyId == null)
-            {
-                Logger.Warn("skipping app state sync, as myAppStateKeyId is not set");
-                PendingAppStateSync = true;
-            }
+            // Baileys' state machine: history status events, then Syncing (app state sync follows) or Online + flush
+            syncState.OnHistoryNotification(historyMsg, shouldProcessHistoryMsg);
 
             var t1 = Task.Run(async () =>
             {
-                if (historyMsg != null && Creds.MyAppStateKeyId != null)
+                if (shouldProcessHistoryMsg)
                 {
-                    PendingAppStateSync = false;
-                    await DoAppStateSync();
+                    await syncState.DoAppStateSync();
                 }
             });
 
@@ -172,28 +197,10 @@ namespace BaileysCSharp.Core.Socket
             if (historyMsg?.HasProgress ?? false)
                 EV.Emit(EmitType.Update, new SyncState() { Msg = "Sync Data ", Progress = historyMsg.Progress });
 
-            if (msg?.Message?.ProtocolMessage?.AppStateSyncKeyShare != null && PendingAppStateSync)
+            // if the app state key arrives and we are waiting to sync, trigger the sync now
+            if (msg?.Message?.ProtocolMessage?.AppStateSyncKeyShare != null)
             {
-                await DoAppStateSync();
-                PendingAppStateSync = false;
-            }
-        }
-
-        private async Task DoAppStateSync()
-        {
-            if (Creds?.AccountSyncCounter == 0)
-            {
-                Logger.Info("Doing initial app state sync");
-                await ResyncAppState(ALL_WA_PATCH_NAMES, true);
-
-                Creds.AccountSyncCounter++;
-                EV.Emit(EmitType.Update, Creds);
-
-                if (NeedToFlushWithAppStateSync)
-                {
-                    Logger.Debug("Flushing with app state sync");
-                    EV.Flush();
-                }
+                await syncState.OnAppStateSyncKeyShare();
             }
         }
 
@@ -363,7 +370,7 @@ namespace BaileysCSharp.Core.Socket
 
         private bool ShouldSyncHistoryMessage(Message.Types.HistorySyncNotification historyMsg)
         {
-            return true;
+            return SocketConfig.ShouldSyncHistoryMessage();
         }
 
         public async Task CleanDirtyBits(string type, ulong? fromTimestamp = null)

@@ -60,7 +60,7 @@ namespace BaileysCSharp.Core.Utils
                 chat.ConversationTimestamp = message.MessageTimestamp;
                 if (ShouldIncrementChatUnread(message))
                 {
-                    chat.UnreadCount = chat.UnreadCount + 1;
+                    chat.UnreadCount = (chat.UnreadCount ?? 0) + 1;
                 }
             }
             var content = MessageUtil.NormalizeMessageContent(message.Message);

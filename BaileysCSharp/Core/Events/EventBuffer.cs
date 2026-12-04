@@ -62,20 +62,18 @@ namespace BaileysCSharp.Core.Events
             return copy;
         }
 
-        /// <summary>Baileys <c>concatChats</c>: merge <paramref name="b"/> into <paramref name="a"/>, summing unread counters (wrapped negatives, as produced by <c>(ulong)-1</c>, count as negative).</summary>
+        /// <summary>
+        /// Baileys <c>concatChats</c> (<c>event-buffer.ts:728</c>): merge <paramref name="b"/> into <paramref name="a"/>. When both carry an unread
+        /// count and <paramref name="b"/>'s is &gt;= 0 the counts are summed (a negative "marked unread" of <paramref name="a"/> counts as 0);
+        /// otherwise <paramref name="b"/>'s count wins; an unset count of <paramref name="b"/> leaves <paramref name="a"/>'s. Baileys' extra rule
+        /// (<c>null</c> neutralises a pending negative counter) is expressed by emitting 0 for such updates (see <c>ChatUtils</c>): 0 replaces a
+        /// negative and adds nothing to a positive one. C# cannot tell Baileys' <c>null</c> from <c>undefined</c>, so a literal null is "unset".
+        /// </summary>
         public static ChatModel ConcatChats(ChatModel a, ChatModel b)
         {
-            var au = unchecked((long)a.UnreadCount);
-            var bu = unchecked((long)b.UnreadCount);
-            ulong unread;
-            if (b.UnreadCount == 0)
-                unread = a.UnreadCount;
-            else if (a.UnreadCount == 0)
-                unread = b.UnreadCount;
-            else if (bu >= 0)
-                unread = (ulong)(Math.Max(bu, 0) + Math.Max(au, 0));
-            else
-                unread = b.UnreadCount;
+            var unread = a.UnreadCount;
+            if (b.UnreadCount is { } bu)
+                unread = a.UnreadCount is { } au && bu >= 0 ? Math.Max(bu, 0) + Math.Max(au, 0) : bu;
 
             Overlay(a, b);
             a.UnreadCount = unread;
@@ -528,7 +526,7 @@ namespace BaileysCSharp.Core.Events
         {
             var chatId = message.Key?.RemoteJid ?? "";
             var chat = ChatUpdates.GetOrDefault(chatId) ?? ChatUpserts.GetOrDefault(chatId);
-            if (chat != null && IsRealMessage(message) && ShouldIncrementChatUnread(message) && unchecked((long)chat.UnreadCount) > 0)
+            if (chat != null && IsRealMessage(message) && ShouldIncrementChatUnread(message) && chat.UnreadCount is > 0)
                 chat.UnreadCount -= 1;
         }
 

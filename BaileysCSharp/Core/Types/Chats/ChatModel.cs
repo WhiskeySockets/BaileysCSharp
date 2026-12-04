@@ -19,7 +19,8 @@ namespace BaileysCSharp.Core.Types.Chats
         public string ID { get; set; }
         public ulong ConversationTimestamp { get; set; }
         public ulong LastMessageRecvTimestamp { get; set; }
-        public ulong UnreadCount { get; set; }
+        /// <summary>Baileys <c>unreadCount</c>: null = not part of this update / unknown; 0 = read; negative = marked unread; in <c>chats.update</c> a positive value is a delta, in <c>chats.upsert</c> / history it is absolute.</summary>
+        public long? UnreadCount { get; set; }
         public bool ReadOnly { get; set; }
         public bool Archived { get; set; }
 

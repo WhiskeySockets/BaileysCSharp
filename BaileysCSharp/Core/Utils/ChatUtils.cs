@@ -420,7 +420,7 @@ namespace BaileysCSharp.Core.Utils
                 var chat = store.GetChat(id);
                 if (chat != null)
                 {
-                    chat.UnreadCount = (ulong)(isNullUpdate ? 0L : (markReadAction.Read ? 0L : -1L));
+                    chat.UnreadCount = isNullUpdate ? 0L : (markReadAction.Read ? 0L : -1L);
                     eV.Emit(EmitType.Update, chat);
                 }
 

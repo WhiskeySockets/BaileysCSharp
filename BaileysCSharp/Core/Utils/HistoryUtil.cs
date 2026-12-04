@@ -49,7 +49,7 @@ namespace BaileysCSharp.Core.Utils
                             Name = conv.Name,
                         });
 
-                        var chat = chats.FirstOrDefault(x => x.ID == conv.Id) ?? new ChatModel() { ID = conv.Id, Archived = conv.Archived, ConversationTimestamp = conv.ConversationTimestamp, UnreadCount = conv.UnreadCount, ReadOnly = conv.ReadOnly };
+                        var chat = chats.FirstOrDefault(x => x.ID == conv.Id) ?? new ChatModel() { ID = conv.Id, Archived = conv.Archived, ConversationTimestamp = conv.ConversationTimestamp, UnreadCount = conv.HasUnreadCount ? conv.UnreadCount : null, ReadOnly = conv.ReadOnly };
 
                         var msgs = conv.Messages;
                         foreach (var msg in msgs)

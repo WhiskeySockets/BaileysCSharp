@@ -489,15 +489,29 @@ namespace BaileysCSharp.Core.Socket
                 UpdateServerTimeOffset(node);
                 await UploadPreKeysToServerIfRequired().ConfigureAwait(false);
                 await SendPassiveIq("active").ConfigureAwait(false);
-
-                Logger.Info("opened connection to WA");
-                EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Connection = WAConnectionState.Open });
             }
             catch (Exception err)
             {
-                Logger.Error(err, "error in opening connection");
-                End(err as Boom ?? new Boom(err.Message, new BoomData(DisconnectReason.BadSession)));
+                // Baileys only warns here: the login itself succeeded, so the connection still opens (a dead transport surfaces as a close)
+                Logger.Warn(new { err.Message }, "failed to send initial passive iq");
             }
+
+            if (IsClosed)
+            {
+                return true;
+            }
+
+            Logger.Info("opened connection to WA");
+            // will never happen in all likelihood, but just in case WA sends success on the first try
+            try { qrTimerToken?.Cancel(); } catch (ObjectDisposedException) { }
+
+            if (Creds?.Me != null && !string.IsNullOrEmpty(node.getattr("lid")))
+            {
+                Creds.Me.LID = node.getattr("lid");
+                EV.Emit(EmitType.Update, Creds);
+            }
+
+            EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Connection = WAConnectionState.Open });
             return true;
         }
 

@@ -32,7 +32,7 @@ namespace BaileysCSharp.Tests.Events
         };
 
         private static MessageKey Key(string id, string jid = Jid, bool fromMe = false) => new() { Id = id, RemoteJid = jid, FromMe = fromMe };
-        private static ChatModel Chat(string id, ulong unread = 0) => new() { ID = id, UnreadCount = unread };
+        private static ChatModel Chat(string id, long? unread = null) => new() { ID = id, UnreadCount = unread };
         private static IReadOnlyList<T> L<T>(params T[] items) => items;
 
         private sealed class Recorder
@@ -308,7 +308,7 @@ namespace BaileysCSharp.Tests.Events
             ev.Flush();
             await ev.WaitForIdleAsync();
 
-            Assert.That(rec.Single().ChatsUpsert!.Single().UnreadCount, Is.EqualTo(1UL));
+            Assert.That(rec.Single().ChatsUpsert!.Single().UnreadCount, Is.EqualTo(1L));
         }
 
         [Test]
@@ -324,7 +324,7 @@ namespace BaileysCSharp.Tests.Events
             ev.Flush();
             await ev.WaitForIdleAsync();
 
-            Assert.That(rec.Single().ChatsUpsert!.Single().UnreadCount, Is.EqualTo(2UL));
+            Assert.That(rec.Single().ChatsUpsert!.Single().UnreadCount, Is.EqualTo(2L));
         }
 
         [Test]
@@ -336,7 +336,7 @@ namespace BaileysCSharp.Tests.Events
 
             var merged = ModelMerge.ConcatChats(a, b);
 
-            Assert.That(merged!.UnreadCount, Is.EqualTo(5UL));
+            Assert.That(merged!.UnreadCount, Is.EqualTo(5L));
             Assert.That(merged.Name, Is.EqualTo("new"));
             Assert.That(merged.Archived, Is.True, "members that are not set in the update are kept");
         }
@@ -357,10 +357,10 @@ namespace BaileysCSharp.Tests.Events
 
             var batch = rec.Single();
             var chat = batch.ChatsUpsert!.Single();
-            Assert.That(chat.UnreadCount, Is.EqualTo(3UL));
+            Assert.That(chat.UnreadCount, Is.EqualTo(3L));
             Assert.That(chat.ConversationTimestamp, Is.EqualTo(7UL));
             Assert.That(chat.Name, Is.EqualTo("n"));
-            Assert.That(batch.ChatsUpdate!.Single().UnreadCount, Is.EqualTo(2UL), "updates of the same chat are merged");
+            Assert.That(batch.ChatsUpdate!.Single().UnreadCount, Is.EqualTo(2L), "updates of the same chat are merged");
         }
 
         [Test]
@@ -377,7 +377,7 @@ namespace BaileysCSharp.Tests.Events
 
             var batch = rec.Single();
             Assert.That(batch.ChatsUpdate, Is.Null);
-            Assert.That(batch.ChatsUpsert!.Single().UnreadCount, Is.EqualTo(2UL));
+            Assert.That(batch.ChatsUpsert!.Single().UnreadCount, Is.EqualTo(2L));
         }
 
         [Test]
@@ -470,7 +470,7 @@ namespace BaileysCSharp.Tests.Events
             ev.Flush();
             await ev.WaitForIdleAsync();
 
-            Assert.That(rec.Single().ChatsUpdate!.Single().UnreadCount, Is.EqualTo(1UL));
+            Assert.That(rec.Single().ChatsUpdate!.Single().UnreadCount, Is.EqualTo(1L));
         }
 
         [Test]
@@ -522,7 +522,7 @@ namespace BaileysCSharp.Tests.Events
             Assert.That(batch.MessagesUpsert, Is.Null, "the upsert replaced the history message in place");
             var chat = batch.MessagingHistorySet!.Chats.Single();
             Assert.That(chat.Name, Is.EqualTo("pending"));
-            Assert.That(chat.UnreadCount, Is.EqualTo(2UL));
+            Assert.That(chat.UnreadCount, Is.EqualTo(2L));
             Assert.That(chat.ConversationTimestamp, Is.EqualTo(5UL));
             Assert.That(batch.MessagingHistorySet!.Messages.Single().MessageTimestamp, Is.EqualTo(1UL), "the history message keeps its timestamp");
         }

@@ -73,6 +73,37 @@ namespace BaileysCSharp.Tests.Socket
             null!, // user call
         };
 
+        /// <summary>
+        /// Pending work fails either with the cause of the close or, when it noticed the closed transport first (for example a query whose send
+        /// failed), with Boom 428 "Connection Closed"; connect wraps a non-Boom cause in Boom 500. Which one is a race inside the connection; anything else is a bug.
+        /// </summary>
+        private static void AssertFailedWithCauseOrClosed(Exception thrown, Exception? cause)
+        {
+            if (cause != null && ReferenceEquals(thrown, cause))
+                return;
+            Assert.That(thrown, Is.TypeOf<Boom>(), $"failed with {thrown.GetType().Name}: {thrown.Message}");
+            Assert.That(((Boom)thrown).Data.StatusCode, Is.AnyOf(428, 500), "428 closed, or 500 (bad session) when a connect wraps a non-Boom cause");
+        }
+
+        [Test]
+        public async Task EndAsync_FailsPendingQueryAndConnect_WithTheCause_ForEveryKindOfCause()
+        {
+            // the deterministic version of the race in the concurrent test above: the winner may be any cause, including a non-Boom one
+            foreach (var cause in Causes())
+            {
+                using var f = new Fixture();
+                var connect = f.Connect();
+                var query = f.Socket.Query(new BinaryNode("iq") { attrs = { ["type"] = "get" } });
+                await f.Socket.EndAsync(cause).WaitAsync(Timeout);
+
+                foreach (var pending in new[] { query, connect })
+                {
+                    var thrown = Assert.CatchAsync(async () => await pending.WaitAsync(Timeout))!;
+                    AssertFailedWithCauseOrClosed(thrown, cause);
+                }
+            }
+        }
+
         [Test]
         public async Task EndAsync_ConcurrentFromManyCauses_EmitsExactlyOneClose_AndJoinsTheLoops()
         {
@@ -91,8 +122,15 @@ namespace BaileysCSharp.Tests.Socket
             Assert.That(f.Socket.IsClosed, Is.True);
             Assert.That(f.Closes, Has.Count.EqualTo(1));
             Assert.That(f.Transport.IsOpen, Is.False);
-            Assert.ThrowsAsync<Boom>(async () => await query.WaitAsync(Timeout));
-            Assert.ThrowsAsync<Boom>(async () => await connect.WaitAsync(Timeout));
+
+            // pending work fails with the cause that won the race (which of the 100 concurrent calls is first is not deterministic;
+            // a non-Boom cause such as InvalidOperationException used to fail the old Boom-only assertion) or with Boom 428
+            var cause = f.Closes.Single().LastDisconnect!.Error;
+            foreach (var pending in new[] { query, connect })
+            {
+                var thrown = Assert.CatchAsync(async () => await pending.WaitAsync(Timeout))!;
+                AssertFailedWithCauseOrClosed(thrown, cause);
+            }
 
             // loops are joined: the reader no longer polls the transport
             var receives = f.Transport.ReceiveCalls;
