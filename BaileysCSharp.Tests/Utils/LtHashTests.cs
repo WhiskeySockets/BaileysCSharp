@@ -172,7 +172,7 @@ namespace BaileysCSharp.Tests.Utils
             Assert.That(result.IndexValueMap.ContainsKey(IndexKey("existing")), Is.False);
         }
 
-        [Test, Ignore("Known bug: HashGenerator.Mix throws Boom for REMOVE without a previous op. Baileys (matching WA Web) skips it, because the resulting LTHash mismatch is handled by the MAC validation / snapshot recovery layer.")]
+        [Test]
         public void Generator_RemoveWithoutPreviousOp_DoesNotThrowAndContinues()
         {
             var gen = new HashGenerator(new LTHashState());
@@ -183,7 +183,7 @@ namespace BaileysCSharp.Tests.Utils
             Assert.That(result.IndexValueMap[IndexKey("idx2")].ValueMac, Is.EqualTo(Value("v2")));
         }
 
-        [Test, Ignore("Known bug: HashGenerator.Finish starts from an all-zero buffer instead of the initial state's hash (Baileys: subtractThenAdd(state.hash, ...)), so applying a patch on top of a non-empty state yields a wrong LTHash.")]
+        [Test]
         public void Generator_Finish_StartsFromTheInitialStateHash()
         {
             var initial = Pattern(128, 5);

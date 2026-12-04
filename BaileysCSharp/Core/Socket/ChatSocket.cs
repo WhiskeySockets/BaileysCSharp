@@ -50,7 +50,7 @@ namespace BaileysCSharp.Core.Socket
                 config.TimeProvider,
                 Logger,
                 ShouldSyncHistoryMessage,
-                () => ResyncAppState(ALL_WA_PATCH_NAMES, true),
+                () => { blockedCollections.Clear(); return ResyncAppState(ALL_WA_PATCH_NAMES, true); },
                 OnUnexpectedError);
 
             connectionTap = EV.OnSync(BaileysEvents.ConnectionUpdate, Connection_Update);
@@ -65,6 +65,7 @@ namespace BaileysCSharp.Core.Socket
             {
                 if (e.Connection == WAConnectionState.Close)
                 {
+                    blockedCollections.Clear();
                     syncState.HandleConnectionUpdate(e);
                     return;
                 }
@@ -191,7 +192,7 @@ namespace BaileysCSharp.Core.Socket
 
             var t2 = Task.Run(async () =>
             {
-                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV);
+                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV, Logger);
             });
             await Task.WhenAll(t1, t2);
             if (historyMsg?.HasProgress ?? false)
@@ -201,38 +202,36 @@ namespace BaileysCSharp.Core.Socket
             if (msg?.Message?.ProtocolMessage?.AppStateSyncKeyShare != null)
             {
                 await syncState.OnAppStateSyncKeyShare();
+                await OnAppStateKeyArrivedAsync();
             }
         }
 
+        /// <summary>Collections parked on a missing app-state key until a key share arrives (Baileys <c>blockedCollections</c>).</summary>
+        private readonly BlockedCollections blockedCollections = new();
+
+        internal int BlockedCollectionCount => blockedCollections.Count;
+
         protected async Task ResyncAppState(string[] collections, bool isInitialSync)
         {
-
-            Dictionary<string, ulong> initialVersionMap = new Dictionary<string, ulong>();
-            var collectionsToHandle = collections.ToList();
-
-            Dictionary<string, int> attemptsMap = new Dictionary<string, int>();
+            var initialVersionMap = new Dictionary<string, ulong>();
+            var collectionsToHandle = new HashSet<string>(collections);
+            var attemptsMap = new Dictionary<string, int>();
+            // collections that failed and need a full snapshot on retry (WA Web: ErrorFatal -> force snapshot)
+            var forceSnapshotCollections = new HashSet<string>();
 
             ChatMutationMap globalMutationMap = new ChatMutationMap();
-            foreach (var collection in collections)
-            {
-                attemptsMap[collection] = 0;
-                initialVersionMap[collection] = 0;
-            }
 
             // the whole sync runs in one key-store transaction (Baileys resyncAppState): version states and keys are committed together
             await Keys.TransactionAsync(async () =>
             {
-            while (collectionsToHandle.Count > 0)
-            {
-                string lastName = "";
-                try
+                // keep executing till all collections are done: a single request may not return all patches (has_more_patches)
+                while (collectionsToHandle.Count > 0)
                 {
-                    Dictionary<string, LTHashState> states = new Dictionary<string, LTHashState>();
-                    List<BinaryNode> nodes = new List<BinaryNode>();
-                    foreach (var name in collections)
+                    var states = new Dictionary<string, LTHashState>();
+                    var nodes = new List<BinaryNode>();
+                    foreach (var name in collectionsToHandle)
                     {
-                        lastName = name;
-                        var state = await Keys.GetOneAsync(SignalKeyTypes.AppStateSyncVersion, name);
+                        var state = await Keys.GetOneAsync(SignalKeyTypes.AppStateSyncVersion, name).ConfigureAwait(false);
                         if (state != null)
                         {
                             initialVersionMap.TryAdd(name, (ulong)state.Version);
@@ -243,23 +242,18 @@ namespace BaileysCSharp.Core.Socket
                         }
                         states[name] = state;
 
-                        Logger.Info($"Resyncing {name} from v{state.Version}");
+                        var shouldForceSnapshot = forceSnapshotCollections.Remove(name);
+                        Logger.Info($"resyncing {name} from v{state.Version}{(shouldForceSnapshot ? " (forcing snapshot)" : "")}");
 
                         nodes.Add(new BinaryNode("collection")
                         {
-                            attrs = new Dictionary<string, string> {
+                            attrs = new Dictionary<string, string>
                             {
-                                "name",name
-                            },
-                            {
-                                "version",
-                                 state.Version.ToString()
-                            },
-                            {
-                                "return_snapshot",
-                                (state.Version == 0 ? "true": "false") // make sure this match
+                                { "name", name },
+                                { "version", state.Version.ToString() },
+                                // snapshot when syncing from scratch or forcing after a failed attempt
+                                { "return_snapshot", (shouldForceSnapshot || state.Version == 0) ? "true" : "false" }
                             }
-                        }
                         });
                     }
 
@@ -282,69 +276,84 @@ namespace BaileysCSharp.Core.Socket
                         }
                     };
 
-                    var result = await Query(query);
+                    var result = await Query(query).ConfigureAwait(false);
 
                     // extract from binary node
-                    var decoded = await ExtractSyncedPatches(result);
+                    var decoded = await ExtractSyncedPatches(result).ConfigureAwait(false);
                     foreach (var keyPair in decoded)
                     {
                         var name = keyPair.Key;
-                        lastName = name;
                         var item = keyPair.Value;
-
-
-                        var patches = decoded[name].Patches;
-
-                        if (item.Snapshot != null)
+                        if (!states.TryGetValue(name, out var currentState))
                         {
-                            var decodedSnapshot = await DecodeSyncdSnapshot(name, item.Snapshot, Keys, initialVersionMap[name], Logger, SocketConfig.AppStateMacVerification.Snapshot);
-
-                            var newState = decodedSnapshot.state;
-                            states[name] = newState;
-                            Logger.Info($"restored state of {name} from snapshot to v{newState.Version} with mutations");
-                            globalMutationMap.Assign(decodedSnapshot.mutationMap);
-                            await Keys.SetOneAsync(SignalKeyTypes.AppStateSyncVersion, name, newState);
+                            continue;
                         }
+                        var initialVersion = initialVersionMap.GetValueOrDefault(name);
 
-
-                        // only process if there are syncd patches
-                        if (patches.Count > 0)
+                        try
                         {
-                            var decodePatches = await DecodePatches(name, patches, states[name], Keys, initialVersionMap[name], Logger, SocketConfig.AppStateMacVerification.Patch);
+                            if (item.Snapshot != null)
+                            {
+                                var decodedSnapshot = await DecodeSyncdSnapshot(name, item.Snapshot, Keys, initialVersion, Logger, SocketConfig.AppStateMacVerification.Snapshot).ConfigureAwait(false);
 
-                            await Keys.SetOneAsync(SignalKeyTypes.AppStateSyncVersion, name, decodePatches.state);
+                                currentState = decodedSnapshot.state;
+                                states[name] = currentState;
+                                Logger.Info($"restored state of {name} from snapshot to v{currentState.Version} with mutations");
+                                globalMutationMap.Assign(decodedSnapshot.mutationMap);
+                                await Keys.SetOneAsync(SignalKeyTypes.AppStateSyncVersion, name, currentState).ConfigureAwait(false);
+                            }
 
+                            // only process if there are syncd patches
+                            if (item.Patches.Count > 0)
+                            {
+                                var decodePatches = await DecodePatches(name, item.Patches, currentState, Keys, initialVersion, Logger, SocketConfig.AppStateMacVerification.Patch).ConfigureAwait(false);
 
-                            Logger.Info($"synced {name} to v{decodePatches.state.Version}");
-                            initialVersionMap[name] = (ulong)decodePatches.state.Version;
-                            globalMutationMap.Assign(decodePatches.mutationMap);
+                                await Keys.SetOneAsync(SignalKeyTypes.AppStateSyncVersion, name, decodePatches.state).ConfigureAwait(false);
+
+                                Logger.Info($"synced {name} to v{decodePatches.state.Version}");
+                                initialVersionMap[name] = (ulong)decodePatches.state.Version;
+                                globalMutationMap.Assign(decodePatches.mutationMap);
+                            }
+
+                            if (item.HasMorePatches)
+                            {
+                                Logger.Info($"{name} has more patches...");
+                            }
+                            else
+                            {
+                                // collection is done with sync
+                                collectionsToHandle.Remove(name);
+                            }
                         }
+                        catch (Exception error) when (error is not OperationCanceledException)
+                        {
+                            attemptsMap.TryGetValue(name, out var previousAttempts);
+                            var attempts = attemptsMap[name] = previousAttempts + 1;
+                            var logData = new { name, attempt = attempts, version = currentState.Version, error = error.Message };
 
-                        if (keyPair.Value.HasMorePatches)
-                        {
-                            Logger.Info($"{name} has more patches...");
-                        }
-                        else
-                        {
-                            collectionsToHandle.Remove(name);
+                            switch (AppStateRecovery.Classify(error, attempts))
+                            {
+                                case AppStateFailureAction.Block:
+                                    // WA Web treats missing keys as "Blocked": park the collection until the key arrives via APP_STATE_SYNC_KEY_SHARE
+                                    Logger.Warn(logData, $"{name} blocked on missing key from v{currentState.Version}, parking after {attempts} attempts");
+                                    blockedCollections.Add(name);
+                                    collectionsToHandle.Remove(name);
+                                    break;
+                                case AppStateFailureAction.GiveUp:
+                                    Logger.Warn(logData, $"failed to sync {name} from v{currentState.Version}, giving up");
+                                    collectionsToHandle.Remove(name);
+                                    break;
+                                default:
+                                    // force a full snapshot on retry to recover from corrupted local state (e.g. LTHash MAC mismatch)
+                                    // or from a missing key that a snapshot may not need
+                                    Logger.Info(logData, $"failed to sync {name} from v{currentState.Version}, forcing snapshot retry");
+                                    forceSnapshotCollections.Add(name);
+                                    break;
+                            }
                         }
                     }
                 }
-                catch (Boom ex)
-                {
-                    attemptsMap.TryGetValue(lastName, out var previousAttempts);
-                    attemptsMap[lastName] = previousAttempts + 1;
-                    var isIrrecoverableError = IsAppStateSyncIrrecoverable(ex, attemptsMap[lastName]);
-
-                    await Keys.SetOneAsync(SignalKeyTypes.AppStateSyncVersion, lastName, null);
-                    if (isIrrecoverableError)
-                    {
-                        collectionsToHandle.Remove(lastName);
-                    }
-                }
-            }
-
-            }, Creds?.Me?.ID ?? "resync-app-state");
+            }, Creds?.Me?.ID ?? "resync-app-state").ConfigureAwait(false);
 
             var onMutation = NewAppStateChunkHandler(isInitialSync);
             foreach (var key in globalMutationMap)
@@ -353,13 +362,35 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
-        internal const int MaxSyncAttempts = 2;
-
-        internal static bool IsAppStateSyncIrrecoverable(Boom ex, int attempts)
+        /// <summary>
+        /// Baileys <c>creds.update</c> handler for <c>myAppStateKeyId</c>: when an app-state key arrives, resync only the collections that
+        /// were blocked on a missing key (WA Web: Blocked -> retry on key arrival).
+        /// </summary>
+        internal async Task OnAppStateKeyArrivedAsync()
         {
-            return ex.Reason == Events.DisconnectReason.NoKeyForMutation || attempts >= MaxSyncAttempts;
-        }
+            if (blockedCollections.Count == 0)
+            {
+                return;
+            }
 
+            // in the middle of a full sync, DoAppStateSync handles all collections
+            if (syncState.Phase == SyncPhase.Syncing)
+            {
+                blockedCollections.Clear();
+                return;
+            }
+
+            var blocked = blockedCollections.Drain();
+            Logger.Info(new { collections = blocked }, "app state sync key arrived, re-syncing blocked collections");
+            try
+            {
+                await ResyncAppState(blocked, false).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                OnUnexpectedError(ex, "blocked collections resync");
+            }
+        }
         private Action<ChatMutation> NewAppStateChunkHandler(bool isInitialSync)
         {
             return new Action<ChatMutation>((syncAction) =>
@@ -709,6 +740,11 @@ namespace BaileysCSharp.Core.Socket
                 }
                 EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { IsOnline = type == WAPresence.Available });
 
+                if (type == WAPresence.Available)
+                {
+                    SendUnifiedSession();
+                }
+
                 SendNode(new BinaryNode()
                 {
                     tag = "presence",
@@ -911,54 +947,33 @@ namespace BaileysCSharp.Core.Socket
 
                 };
                 var result = await Query(fetchPrivacySettings);
-                result = (result.content as BinaryNode[])[0];
-                privacySettings = ReduceBinaryNodeToDictionary(result, "category");
+                var privacyNode = (result.content as BinaryNode[])?.FirstOrDefault();
+                if (privacyNode != null)
+                    privacySettings = ReduceBinaryNodeToDictionary(privacyNode, "category");
             }
         }
 
+        internal ServerProps ServerProps { get; } = new ServerProps();
+
         private async Task<Dictionary<string, string>> FetchProps()
         {
-            var fetchProps = new BinaryNode()
-            {
-                tag = "iq",
-                attrs =
-                {
-                    {"to", S_WHATSAPP_NET },
-                    {"xmlns", "w" },
-                    {"type", "get" }
-                },
-                content = new BinaryNode[]
-                {
-                    new BinaryNode()
-                    {
-                        tag = "props",
-                        attrs =
-                        {
-                            { "protocol","2"},
-                            { "hash", Creds?.LastPropHash ?? ""}
-                        }
-
-                    }
-                }
-
-            };
-            var resultNode = await Query(fetchProps);
+            var resultNode = await Query(ServerProps.BuildPropsQuery(Creds?.LastPropHash));
             var propsNode = GetBinaryNodeChild(resultNode, "props");
 
             Dictionary<string, string> props = new Dictionary<string, string>();
 
             if (propsNode != null)
             {
-                props = ReduceBinaryNodeToDictionary(propsNode, "prop");
-                if (Creds != null && props != null)
+                if (Creds != null && propsNode.attrs.TryGetValue("hash", out var hash) && !string.IsNullOrEmpty(hash))
                 {
-                    //Creds.LastPropHash = propsNode.attrs["hash"];
-                    Creds.LastPropHash = propsNode.attrs.TryGetValue("hash", out var hash) ? hash : Creds.LastPropHash;
+                    Creds.LastPropHash = hash;
                     EV.Emit(EmitType.Update, Creds);
                 }
+                props = ReduceBinaryNodeToDictionary(propsNode, "prop");
             }
 
-            Logger.Debug("Fetched Props");
+            ServerProps.Apply(props);
+            Logger.Debug($"Fetched Props ({props.Count}), privacyTokenOn1to1={ServerProps.PrivacyTokenOn1to1}, profilePicPrivacyToken={ServerProps.ProfilePicPrivacyToken}, lidTrustedTokenIssueToLid={ServerProps.LidTrustedTokenIssueToLid}");
             return props;
         }
 
@@ -1236,11 +1251,9 @@ namespace BaileysCSharp.Core.Socket
         private async Task ExecuteInitQueries()
         {
             //await FetchAbt();
-            await FetchProps();
             //await GetUserTos();
             //await GetUserDisclosures();
-            await FetchBlocklist();
-            await FetchPrivacySettings();
+            await Task.WhenAll(FetchProps(), FetchBlocklist(), FetchPrivacySettings());
         }
 
         private async Task GetUserDisclosures()

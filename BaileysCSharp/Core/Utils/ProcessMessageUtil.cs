@@ -1,4 +1,5 @@
 ﻿using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Store;
 using BaileysCSharp.Core.Types.Chats;
@@ -46,7 +47,7 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev)
+        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, DefaultLogger? logger = null)
         {
             var meId = creds.Me.ID;
             var chat = new ChatModel()
@@ -95,8 +96,15 @@ namespace BaileysCSharp.Core.Utils
                                     ev.Emit(EmitType.Update, creds);
                                 }
 
-                                var data = await HistoryUtil.DownloadAndProcessHistorySyncNotification(histNotification);
-                                data.IsLatest = isLatest;
+                                var data = await HistoryUtil.DownloadAndProcessHistorySyncNotification(histNotification, logger);
+                                if (data.LidPnMappings?.Count > 0)
+                                {
+                                    // TODO(M5): store through the LID mapping store (Baileys lidMapping.storeLIDPNMappings)
+                                    logger?.Debug(new { count = data.LidPnMappings.Count }, "LID-PN mappings from history sync");
+                                }
+                                data.IsLatest = histNotification.SyncType != Message.Types.HistorySyncType.OnDemand && isLatest;
+                                data.ChunkOrder = histNotification.HasChunkOrder ? histNotification.ChunkOrder : null;
+                                data.PeerDataRequestSessionId = histNotification.HasPeerDataRequestSessionId ? histNotification.PeerDataRequestSessionId : null;
                                 ev.Emit(EmitType.Set, data);
                             }
 

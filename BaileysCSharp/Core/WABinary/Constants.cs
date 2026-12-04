@@ -33,7 +33,8 @@ namespace BaileysCSharp.Core.WABinary
 
 
         public const int MIN_PREKEY_COUNT = 5;
-        public const int INITIAL_PREKEY_COUNT = 30;
+        public const int INITIAL_PREKEY_COUNT = 812;
+        public const int UPLOAD_TIMEOUT = 30000; // ms
 
         public static class TAGS
         {

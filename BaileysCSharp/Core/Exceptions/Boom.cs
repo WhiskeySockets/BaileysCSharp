@@ -44,6 +44,9 @@ namespace BaileysCSharp.Core.Exceptions
         }
 
         public DisconnectReason Reason { get; }
+
+        /// <summary>Baileys <c>data.isMissingKey</c>: an app-state sync key is missing (the collection is "blocked" until the key arrives).</summary>
+        public bool IsMissingKey { get; init; }
         public BoomData Data { get; }
     }
 

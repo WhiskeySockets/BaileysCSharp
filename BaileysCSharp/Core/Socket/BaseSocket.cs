@@ -89,6 +89,8 @@ namespace BaileysCSharp.Core.Socket
 
         private TimeProvider Time => SocketConfig.TimeProvider;
 
+        internal PreKeyUploader PreKeys { get; }
+
         /// <summary>
         /// Ends the connection if it is still running (waits up to 10 s for the close to complete) and releases what the socket created
         /// itself (event emitter, store, signal repository, transport). Objects supplied through <see cref="SocketConfig"/> (keys, logger, auth)
@@ -169,6 +171,7 @@ namespace BaileysCSharp.Core.Socket
             Creds = config.Auth.Creds;
             Logger = config.Logger;
             Keys = new TransactionalSignalKeyStore(new CacheableSignalKeyStore(config.Auth.Keys, config.Logger), config.Logger);
+            PreKeys = new PreKeyUploader(Creds, Keys, (node, ct) => QueryAsync(node, null, ct), () => EV.Emit(EmitType.Update, Creds), GenerateMessageTag, Time, Logger);
 
             InitStores();
             events["CB:xmlstreamend"] = StreamEnd;
@@ -485,6 +488,7 @@ namespace BaileysCSharp.Core.Socket
                 EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Qr = null, IsNewLogin = true });
 
                 await SendNodeAsync(reply).ConfigureAwait(false);
+                SendUnifiedSession();
             }
             catch (Exception error)
             {
@@ -499,8 +503,18 @@ namespace BaileysCSharp.Core.Socket
             try
             {
                 UpdateServerTimeOffset(node);
-                await UploadPreKeysToServerIfRequired().ConfigureAwait(false);
+                await PreKeys.UploadPreKeysToServerIfRequiredAsync().ConfigureAwait(false);
                 await SendPassiveIq("active").ConfigureAwait(false);
+
+                // after a successful login, validate our key bundle against the server
+                try
+                {
+                    await DigestKeyBundle().ConfigureAwait(false);
+                }
+                catch (Exception e) when (e is not OperationCanceledException)
+                {
+                    Logger.Warn(new { e.Message }, "failed to run digest after login");
+                }
             }
             catch (Exception err)
             {
@@ -517,14 +531,45 @@ namespace BaileysCSharp.Core.Socket
             // will never happen in all likelihood, but just in case WA sends success on the first try
             try { qrTimerToken?.Cancel(); } catch (ObjectDisposedException) { }
 
-            if (Creds?.Me != null && !string.IsNullOrEmpty(node.getattr("lid")))
+            var lid = node.getattr("lid");
+            if (Creds?.Me != null && !string.IsNullOrEmpty(lid))
             {
-                Creds.Me.LID = node.getattr("lid");
+                Creds.Me.LID = lid;
                 EV.Emit(EmitType.Update, Creds);
             }
 
             EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Connection = WAConnectionState.Open });
+            SendUnifiedSession();
+
+            // TODO(M5): own LID-PN mapping, own device list ('device-list' key) and migrateSession(me.id, me.lid) for `lid` (Baileys CB:success tail)
             return true;
+        }
+
+        /// <summary>Validates the key bundle on the server; when the server has no digest the pre-keys are uploaded and this throws (Baileys <c>digestKeyBundle</c>).</summary>
+        public Task DigestKeyBundle() => PreKeys.DigestKeyBundleAsync();
+
+        /// <summary>Rotates our signed pre-key on the server and persists it in creds (Baileys <c>rotateSignedPreKey</c>).</summary>
+        public Task RotateSignedPreKey() => PreKeys.RotateSignedPreKeyAsync();
+
+        /// <summary>Baileys <c>getUnifiedSessionId</c>: <c>(serverNow + 3 days) % 1 week</c> in milliseconds.</summary>
+        internal string GetUnifiedSessionId() => UnifiedSession.GetId(Time.GetUtcNow().ToUnixTimeMilliseconds() + ServerTimeOffsetMs);
+
+        /// <summary>Fire-and-forget <c>unified_session</c> telemetry (Baileys <c>sendUnifiedSession</c>); failures are only logged.</summary>
+        public void SendUnifiedSession()
+        {
+            if (!IsConnected)
+            {
+                return;
+            }
+
+            try
+            {
+                SendNode(UnifiedSession.BuildNode(GetUnifiedSessionId()));
+            }
+            catch (Exception ex)
+            {
+                Logger.Debug(new { ex.Message }, "failed to send unified_session telemetry");
+            }
         }
 
         private void UpdateServerTimeOffset(BinaryNode node)
@@ -673,55 +718,11 @@ namespace BaileysCSharp.Core.Socket
                     new BinaryNode(tag)
                 }
             };
-            var result = await Query(iq);
-
+            await Query(iq).ConfigureAwait(false);
         }
 
-        private async Task UploadPreKeysToServerIfRequired()
-        {
-            var preKeyCount = await GetAvailablePreKeysOnServer();
-            Logger.Info($"{preKeyCount} pre-keys found on server");
-            if (preKeyCount <= Constants.MIN_PREKEY_COUNT)
-            {
-                await UploadPreKeys();
-            }
-        }
-
-        protected async Task UploadPreKeys()
-        {
-            if (Creds == null)
-            {
-                throw new ArgumentNullException(nameof(Creds));
-            }
-            // Generate and save the pre-keys atomically (Baileys uploadPreKeys): a failed upload must not reuse ids
-            var node = await Keys.TransactionAsync(
-                () => ValidateConnectionUtil.GetNextPreKeysNode(Creds, Keys, Constants.INITIAL_PREKEY_COUNT),
-                Creds.Me?.ID ?? "upload-pre-keys");
-            await Query(node);
-
-            EV.Emit(EmitType.Update, Creds);
-        }
-
-        private async Task<int> GetAvailablePreKeysOnServer()
-        {
-            var iq = new BinaryNode("iq")
-            {
-                attrs = new Dictionary<string, string>()
-                {
-                    {"id", GenerateMessageTag() },
-                    {"type","get" },
-                    {"xmlns" ,"encrypt" },
-                    {"to",Constants.S_WHATSAPP_NET }
-                },
-                content = new BinaryNode[]
-                {
-                    new BinaryNode("count")
-                }
-            };
-            var result = await Query(iq);
-            var countChild = GetBinaryNodeChild(result, "count");
-            return +(Convert.ToInt32(countChild?.attrs["value"]));
-        }
+        /// <summary>Generates and uploads pre-keys; concurrent calls share one in-flight upload with retry and timeout (Baileys <c>uploadPreKeys</c>).</summary>
+        protected Task UploadPreKeys(int count = Constants.MIN_PREKEY_COUNT) => PreKeys.UploadPreKeysAsync(count);
 
         #endregion
 

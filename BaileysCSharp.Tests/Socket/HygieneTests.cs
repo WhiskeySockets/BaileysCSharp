@@ -34,29 +34,6 @@ namespace BaileysCSharp.Tests.Socket
         }
 
         [Test]
-        public void AppStateSync_RecoverableBelowMaxAttempts()
-        {
-            var ex = new Boom("fail", DisconnectReason.None);
-            Assert.That(ChatSocket.IsAppStateSyncIrrecoverable(ex, 1), Is.False);
-        }
-
-        [Test]
-        public void AppStateSync_IrrecoverableAtMaxAttempts()
-        {
-            var ex = new Boom("fail", DisconnectReason.None);
-            Assert.That(ChatSocket.MaxSyncAttempts, Is.EqualTo(2));
-            Assert.That(ChatSocket.IsAppStateSyncIrrecoverable(ex, 2), Is.True);
-            Assert.That(ChatSocket.IsAppStateSyncIrrecoverable(ex, 3), Is.True);
-        }
-
-        [Test]
-        public void AppStateSync_MissingKeyIsIrrecoverable()
-        {
-            var ex = new Boom("no key", DisconnectReason.NoKeyForMutation);
-            Assert.That(ChatSocket.IsAppStateSyncIrrecoverable(ex, 1), Is.True);
-        }
-
-        [Test]
         public void PresenceSubscribe_NoToken_NoContent()
         {
             Assert.That(ChatSocket.BuildPresenceSubscribeContent(null), Is.Null);

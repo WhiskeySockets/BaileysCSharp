@@ -359,18 +359,43 @@ namespace BaileysCSharp.Core.Socket
             return result;
         }
 
+        /// <summary>Stanza ids of pre-key-low notifications being handled (Baileys <c>inFlightPreKeyLow</c>): a redelivered notification must not start a second upload.</summary>
+        private readonly HashSet<string> inFlightPreKeyLow = new();
+
         private async Task HandleEncryptNotification(BinaryNode node)
         {
             var from = node.attrs["from"];
             if (from == S_WHATSAPP_NET)
             {
-                var countChild = GetBinaryNodeChild(node, "count");
-                var count = countChild?.getattr("value").ToUInt32();
-                var shouldUploadMorePreKeys = count < MIN_PREKEY_COUNT;
-                Logger.Debug(new { jid = from }, "recv pre-key count");
-                if (shouldUploadMorePreKeys)
+                node.attrs.TryGetValue("id", out var stanzaId);
+                if (!string.IsNullOrEmpty(stanzaId))
                 {
-                    await UploadPreKeys();
+                    lock (inFlightPreKeyLow)
+                    {
+                        if (!inFlightPreKeyLow.Add(stanzaId))
+                        {
+                            return;
+                        }
+                    }
+                }
+
+                try
+                {
+                    var countChild = GetBinaryNodeChild(node, "count");
+                    var count = countChild?.getattr("value").ToUInt32();
+                    var shouldUploadMorePreKeys = count < MIN_PREKEY_COUNT;
+                    Logger.Debug(new { count, shouldUploadMorePreKeys }, "recv pre-key count");
+                    if (shouldUploadMorePreKeys)
+                    {
+                        await UploadPreKeys();
+                    }
+                }
+                finally
+                {
+                    if (!string.IsNullOrEmpty(stanzaId))
+                    {
+                        lock (inFlightPreKeyLow) inFlightPreKeyLow.Remove(stanzaId);
+                    }
                 }
             }
             else

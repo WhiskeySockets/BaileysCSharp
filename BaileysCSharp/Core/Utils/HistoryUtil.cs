@@ -8,6 +8,8 @@ using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Types.Media;
 using BaileysCSharp.Core.Types.Messages;
 using BaileysCSharp.Core.WABinary;
+using BaileysCSharp.Core.Events;
+using BaileysCSharp.Core.Logging;
 using static Proto.Message.Types;
 
 namespace BaileysCSharp.Core.Utils
@@ -23,23 +25,35 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        public static async Task<MessageHistoryModel> DownloadAndProcessHistorySyncNotification(Message.Types.HistorySyncNotification msg)
+        public static async Task<MessageHistoryModel> DownloadAndProcessHistorySyncNotification(Message.Types.HistorySyncNotification msg, DefaultLogger? logger = null)
         {
-            var historyMsg = await DownloadHistory(msg);
-            return ProcessHistoryMessage(historyMsg);
+            var historyMsg = await GetHistorySync(msg).ConfigureAwait(false);
+            return ProcessHistoryMessage(historyMsg, logger);
         }
 
-        private static MessageHistoryModel ProcessHistoryMessage(HistorySync item)
+        internal static MessageHistoryModel ProcessHistoryMessage(HistorySync item, DefaultLogger? logger = null)
         {
             List<WebMessageInfo> messages = new List<WebMessageInfo>();
             List<ContactModel> contacts = new List<ContactModel>();
             List<ChatModel> chats = new List<ChatModel>();
+            var lidPnMappings = new List<LidMapping>();
+
+            logger?.Trace(new { progress = item.Progress }, "processing history of type " + item.SyncType);
+
+            foreach (var m in item.PhoneNumberToLidMappings)
+            {
+                if (!string.IsNullOrEmpty(m.LidJid) && !string.IsNullOrEmpty(m.PnJid))
+                {
+                    lidPnMappings.Add(new LidMapping(m.PnJid, m.LidJid));
+                }
+            }
 
             switch (item.SyncType)
             {
                 case HistorySync.Types.HistorySyncType.InitialBootstrap:
                 case HistorySync.Types.HistorySyncType.Recent:
                 case HistorySync.Types.HistorySyncType.Full:
+                case HistorySync.Types.HistorySyncType.OnDemand:
 
                     foreach (var conv in item.Conversations)
                     {
@@ -95,7 +109,23 @@ namespace BaileysCSharp.Core.Utils
                 default:
                     break;
             }
-            return new MessageHistoryModel(contacts, chats, messages,false);
+            return new MessageHistoryModel(contacts, chats, messages, false)
+            {
+                SyncType = item.SyncType,
+                Progress = item.HasProgress ? item.Progress : null,
+                PastParticipants = item.PastParticipants.Count > 0 ? item.PastParticipants.ToList() : null,
+                LidPnMappings = lidPnMappings,
+            };
+        }
+
+        /// <summary>Baileys <c>downloadAndProcessHistorySyncNotification</c>: an inline bootstrap payload is inflated directly, otherwise the blob is downloaded.</summary>
+        internal static async Task<HistorySync> GetHistorySync(HistorySyncNotification msg)
+        {
+            if (msg.HasInitialHistBootstrapInlinePayload && msg.InitialHistBootstrapInlinePayload.Length > 0)
+            {
+                return HistorySync.Parser.ParseFrom(BufferReader.Inflate(msg.InitialHistBootstrapInlinePayload.ToByteArray()));
+            }
+            return await DownloadHistory(msg).ConfigureAwait(false);
         }
 
         private static async Task<HistorySync> DownloadHistory(HistorySyncNotification msg)

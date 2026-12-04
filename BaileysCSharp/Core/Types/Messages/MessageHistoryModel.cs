@@ -27,5 +27,7 @@ namespace BaileysCSharp.Core.Types.Messages
         public uint? ChunkOrder { get; set; }
         public string? PeerDataRequestSessionId { get; set; }
         public List<PastParticipants>? PastParticipants { get; set; }
+        /// <summary>LID-PN mappings found in the history (applied once the LID mapping store exists, M5).</summary>
+        public List<Events.LidMapping>? LidPnMappings { get; set; }
     }
 }

@@ -94,7 +94,8 @@ namespace BaileysCSharp.Core.Utils
         {
             var newState = new LTHashState();
             newState.Version = appStateSyncVersion.Version;
-            newState.IndexValueMap = appStateSyncVersion.IndexValueMap;
+            newState.Hash = appStateSyncVersion.Hash;
+            newState.IndexValueMap = new Dictionary<string, LTHashIndexValue>(appStateSyncVersion.IndexValueMap);
 
             var mutationMap = new ChatMutationMap();
             for (int i = 0; i < syncds.Count; i++)
@@ -139,7 +140,7 @@ namespace BaileysCSharp.Core.Utils
                     var keyEnc = await keys.GetOneAsync(SignalKeyTypes.AppStateSyncKey, base64Key).ConfigureAwait(false);
                     if (keyEnc == null)
                     {
-                        throw new Boom("failed to find key {base64Key} to decode mutation");
+                        throw new Boom($"failed to find key \"{base64Key}\" to decode mutation", Events.DisconnectReason.NoKeyForMutation) { IsMissingKey = true };
                     }
 
                     var result = MutationKeys(keyEnc.KeyData.ToByteArray());
@@ -171,7 +172,7 @@ namespace BaileysCSharp.Core.Utils
                 var mainKeyObj = await keys.GetOneAsync(SignalKeyTypes.AppStateSyncKey, base64Key).ConfigureAwait(false);
                 if (mainKeyObj == null)
                 {
-                    throw new Boom($"failed to find key '{base64Key}' to decode patch", Events.DisconnectReason.NoKeyForMutation);
+                    throw new Boom($"failed to find key '{base64Key}' to decode patch", Events.DisconnectReason.NoKeyForMutation) { IsMissingKey = true };
                 }
 
                 var mainKey = MutationKeys(mainKeyObj.KeyData.ToByteArray());
@@ -239,7 +240,7 @@ namespace BaileysCSharp.Core.Utils
                 var keyEnc = await keys.GetOneAsync(SignalKeyTypes.AppStateSyncKey, base64Key).ConfigureAwait(false);
                 if (keyEnc == null)
                 {
-                    throw new Boom($"failed to find key '{base64Key}' to decode patch", Events.DisconnectReason.NoKeyForMutation);
+                    throw new Boom($"failed to find key '{base64Key}' to decode patch", Events.DisconnectReason.NoKeyForMutation) { IsMissingKey = true };
                 }
 
                 var result = MutationKeys(keyEnc.KeyData.ToByteArray());
@@ -331,7 +332,7 @@ namespace BaileysCSharp.Core.Utils
             var base64Key = id.ToBase64();
             var keyEnc = await keys.GetOneAsync(SignalKeyTypes.AppStateSyncKey, base64Key).ConfigureAwait(false);
             if (keyEnc == null)
-                throw new Boom("Failed to find any key", Events.DisconnectReason.NoKeyForMutation);
+                throw new Boom("Failed to find any key", Events.DisconnectReason.NoKeyForMutation) { IsMissingKey = true };
 
             return MutationKeys(keyEnc.KeyData.ToByteArray());
         }
