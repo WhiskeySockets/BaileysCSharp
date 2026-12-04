@@ -2,6 +2,7 @@ using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Signal.Group;
+using BaileysCSharp.Core.Signal.LibSignal;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Types.Media;
@@ -28,23 +29,45 @@ namespace BaileysCSharp.Core.Socket
             if (disposing)
             {
                 nodeMutex.Dispose();
+                retryMutex.Dispose();
                 connectionTap?.Dispose();
             }
         }
         //public bool SendActiveReceipts;
-        public long MaxMsgRetryCount { get; set; } = 5;
+        /// <summary>Retry requests sent / answered per message (forwards to the retry manager; Baileys <c>maxMsgRetryCount</c>).</summary>
+        public long MaxMsgRetryCount
+        {
+            get => RetryManager.MaxMsgRetryCount;
+            set => RetryManager.MaxMsgRetryCount = (int)value;
+        }
         private readonly ProcessingMutex nodeMutex = new ProcessingMutex();
+        // retry requests are sent one at a time, each followed by RetryRequestDelayMs (Baileys retryMutex)
+        private readonly ProcessingMutex retryMutex = new ProcessingMutex();
+        private readonly OfflineNodeProcessor offlineNodeProcessor;
 
         protected MessagesReceiveSocket([NotNull] SocketConfig config) : base(config)
         {
-            events["CB:message"] = OnMessage;
-            events["CB:call"] = OnCall;
-            events["CB:receipt"] = OnReceipt;
-            events["CB:notification"] = OnNotification;
+            events["CB:message"] = node => ProcessNode(OfflineNodeTypes.Message, node, "processing message", HandleMessage);
+            events["CB:call"] = node => ProcessNode(OfflineNodeTypes.Call, node, "handling call", HandleCall);
+            events["CB:receipt"] = node => ProcessNode(OfflineNodeTypes.Receipt, node, "handling receipt", HandleReceipt);
+            events["CB:notification"] = node => ProcessNode(OfflineNodeTypes.Notification, node, "handling notification", HandleNotification);
             events["CB:ack,class:message"] = OnHandleAck;
+
+            offlineNodeProcessor = new OfflineNodeProcessor(
+                new Dictionary<string, Func<BinaryNode, Task>>
+                {
+                    [OfflineNodeTypes.Message] = HandleMessage,
+                    [OfflineNodeTypes.Call] = HandleCall,
+                    [OfflineNodeTypes.Receipt] = HandleReceipt,
+                    [OfflineNodeTypes.Notification] = HandleNotification,
+                },
+                isOpen: () => IsConnected,
+                onUnexpectedError: OnUnexpectedError);
 
             connectionTap = EV.OnSync(BaileysEvents.ConnectionUpdate, Connection_Update);
         }
+
+        protected override Task WaitForOfflineNodesAsync() => offlineNodeProcessor.WaitForIdleAsync();
 
         private IDisposable? connectionTap;
 
@@ -79,58 +102,108 @@ namespace BaileysCSharp.Core.Socket
             }).ConfigureAwait(false);
         }
 
-        private async Task<bool> OnHandleAck(BinaryNode node)
+        /// <summary>
+        /// Baileys <c>processNode</c>: ignored JIDs are acked and dropped, stanzas flagged <c>offline</c> are queued for the sequential offline
+        /// loop (never blocking the dispatcher), live stanzas run buffered right away.
+        /// </summary>
+        private async Task<bool> ProcessNode(string type, BinaryNode node, string identifier, Func<BinaryNode, Task> exec)
         {
-            return await ProcessNodeWithBuffer(node, "handling ack", HandleAck);
+            var from = node.getattr("from");
+            var ignoreJid = from;
+            if (type == OfflineNodeTypes.Receipt && from != null)
+            {
+                var isLid = from.Contains("lid");
+                var participant = node.getattr("participant");
+                var isNodeFromMe = JidUtils.AreJidsSameUser(!string.IsNullOrEmpty(participant) ? participant : from, isLid ? Creds?.Me?.LID : Creds?.Me?.ID);
+                ignoreJid = !isNodeFromMe || JidUtils.IsJidGroup(from) ? from : node.getattr("recipient");
+            }
+
+            if (!string.IsNullOrEmpty(ignoreJid) && ignoreJid != S_WHATSAPP_NET && SocketConfig.ShouldIgnoreJid(ignoreJid))
+            {
+                await SendMessageAckAsync(node, type == OfflineNodeTypes.Message ? NackReasons.UnhandledError : null).ConfigureAwait(false);
+                return true;
+            }
+
+            if (node.getattr("offline") != null)
+            {
+                offlineNodeProcessor.Enqueue(type, node);
+                return true;
+            }
+
+            return await ProcessNodeWithBuffer(node, identifier, exec).ConfigureAwait(false);
         }
 
-        private async Task<bool> HandleAck(BinaryNode node)
+        private async Task<bool> OnHandleAck(BinaryNode node)
+        {
+            return await ProcessNodeWithBuffer(node, "handling ack", HandleBadAck);
+        }
+
+        /// <summary>
+        /// Baileys <c>handleBadAck</c>: an ack carrying an <c>error</c> means the server (or a device) rejected the message, which is
+        /// reported as a <c>messages.update</c> with status ERROR. The phash resend is disabled like upstream (it loops).
+        /// </summary>
+        private Task HandleBadAck(BinaryNode node)
         {
             var key = new MessageKey()
             {
-                RemoteJid = node.attrs["from"],
+                RemoteJid = node.getattr("from"),
                 FromMe = true,
-                Id = node.attrs["id"]
+                Id = node.getattr("id")
             };
-            // current hypothesis is that if pash is sent in the ack
-            // it means -- the message hasn't reached all devices yet
-            // we'll retry sending the message here
-            if (node.getattr("phash") != null)
+
+            var error = node.getattr("error");
+            if (error == null)
             {
-                Logger.Info(new { node.attrs }, "received phash in ack, resending message...");
-                var message = await SocketConfig.GetMessage(key, CancellationToken.None);
-                if (message != null)
-                {
-                    await RelayMessage(key.RemoteJid, message, new MessageRelayOptions()
-                    {
-                        MessageID = key.Id,
-                        UseUserDevicesCache = false,
-                    });
-                }
-                else
-                {
-                    Logger.Warn(new { node.attrs }, "could not send message again, as it was not found");
-                }
+                return Task.CompletedTask;
             }
 
-            return true;
+            var isReachoutTimelocked = error == NackReasons.SenderReachoutTimelocked.ToString();
+            if (error == ServerErrorCodes.MessageAccountRestriction)
+            {
+                // 463: 1:1 message missing privacy token (tctoken), usually a restricted account. Retrying would count as another
+                // reach-out, so there is no retry.
+                // TODO(M5): tctoken recovery (issue privacy tokens for the contact), needs tctoken/LID infrastructure
+                Logger.Warn(new { msgId = key.Id, from = key.RemoteJid }, "error 463: account restricted or missing tctoken for contact");
+            }
+            else if (error == ServerErrorCodes.SmaxInvalid)
+            {
+                Logger.Warn(new { msgId = key.Id, from = key.RemoteJid }, "smax-invalid (479): stanza rejected by server, likely stale device session or malformed addressing");
+            }
+            else if (isReachoutTimelocked)
+            {
+                // TODO(M5): fetchAccountReachoutTimelock
+                Logger.Warn(new { node.attrs }, "received error in ack");
+            }
+            else
+            {
+                Logger.Warn(new { node.attrs }, "received error in ack");
+            }
+
+            EV.Emit(BaileysEvents.MessagesUpdate, (IReadOnlyList<MessageUpdate>)new List<MessageUpdate>
+            {
+                new MessageUpdate
+                {
+                    Key = key,
+                    Update = new MessageUpdateModel
+                    {
+                        Key = key,
+                        Status = WebMessageInfo.Types.Status.Error,
+                        MessageStubParameters = isReachoutTimelocked ? [error, AccountRestrictedText] : [error],
+                    },
+                },
+            });
+            return Task.CompletedTask;
         }
 
-        private async Task<bool> OnNotification(BinaryNode node)
-        {
-            return await ProcessNodeWithBuffer(node, "handling notification", HandleNotification);
-        }
+        /// <summary>Baileys <c>ACCOUNT_RESTRICTED_TEXT</c>.</summary>
+        public const string AccountRestrictedText = "Your account has been restricted";
 
         private async Task HandleNotification(BinaryNode node)
         {
             var remoteJid = node.attrs["from"];
-            if (SocketConfig.ShouldIgnoreJid(remoteJid))
-            {
-                Logger.Debug(new { remoteJid, id = node.attrs["id"] }, "ignored notification");
-                SendMessageAck(node);
-                return;
-            }
 
+            try
+            {
             await processingMutex.RunAsync(remoteJid, async () =>
             {
                 var msg = await ProcessNotification(node);
@@ -150,8 +223,11 @@ namespace BaileysCSharp.Core.Socket
                     await UpsertMessage(msg, MessageEventType.Append);
                 }
             });
-
-            SendMessageAck(node);
+            }
+            finally
+            {
+                await SendMessageAckAsync(node).ConfigureAwait(false);
+            }
         }
 
         public async Task<WebMessageInfo?> ProcessNotification(BinaryNode node)
@@ -437,11 +513,6 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
-        private async Task<bool> OnReceipt(BinaryNode node)
-        {
-            return await ProcessNodeWithBuffer(node, "handling receipt", HandleReceipt);
-        }
-
         private async Task HandleReceipt(BinaryNode node)
         {
             var isLid = node.getattr("from")?.Contains("lid") ?? false;
@@ -454,10 +525,10 @@ namespace BaileysCSharp.Core.Socket
             var key = new MessageKey()
             {
                 RemoteJid = remoteJid,
-                FromMe = true,
+                // Baileys: fromMe = !recipient || ((type is retry|sender) && isNodeFromMe)
+                FromMe = string.IsNullOrEmpty(recipient) || ((node.getattr("type") == "retry" || node.getattr("type") == "sender") && isNodeFromMe),
                 Id = node.attrs["id"]
             };
-
 
             List<string> ids = new List<string>() { node.attrs["id"] };
             if (node.content is BinaryNode[] content)
@@ -470,11 +541,10 @@ namespace BaileysCSharp.Core.Socket
             }
 
             Func<Task>? resend = null;
-            await processingMutex.RunAsync(remoteJid, () =>
+            try
             {
-                //Send Ack
-                SendMessageAck(node);
-
+            await processingMutex.RunAsync(remoteJid, async () =>
+            {
                 var status = GetStatusFromReceiptType(node.getattr("type"));
 
                 // basically, we only want to know when a message from us has been delivered to/read by the other person
@@ -523,15 +593,17 @@ namespace BaileysCSharp.Core.Socket
 
                 if (node.getattr("type") == "retry")
                 {
-                    key.Participant = participant ?? from;
+                    // correctly set who is asking for the retry
+                    key.Participant = !string.IsNullOrEmpty(key.Participant) ? key.Participant : from;
                     var retryNode = GetBinaryNodeChild(node, "retry");
-                    if (WillSendMessageAgain(ids[0], key.Participant))
+                    if (!string.IsNullOrEmpty(ids[0]) && !string.IsNullOrEmpty(key.Participant) && RetryManager.WillSendMessageAgain(ids[0], key.Participant))
                     {
                         if (key.FromMe)
                         {
+                            RetryManager.UpdateSendMessageAgainCount(ids[0], key.Participant);
                             Logger.Debug(new { node.attrs, key }, "recv retry request");
                             // re-sending involves network round trips: run it after the per-JID lock is released
-                            resend = () => SendMessageAgain(key, ids, retryNode);
+                            resend = () => SendMessagesAgain(key, ids, retryNode, node);
                         }
                         else
                         {
@@ -543,8 +615,6 @@ namespace BaileysCSharp.Core.Socket
                         Logger.Info(new { node.attrs, key }, "will not send message again, as sent too many times");
                     }
                 }
-
-                return Task.CompletedTask;
             });
 
             if (resend != null)
@@ -557,6 +627,11 @@ namespace BaileysCSharp.Core.Socket
                 {
                     Logger.Error(new { node.attrs, key, ex.Message, stack = ex.StackTrace }, "error in sending message again");
                 }
+            }
+            }
+            finally
+            {
+                await SendMessageAckAsync(node).ConfigureAwait(false);
             }
         }
 
@@ -579,34 +654,140 @@ namespace BaileysCSharp.Core.Socket
             return WebMessageInfo.Types.Status.DeliveryAck;
         }
 
-        private async Task SendMessageAgain(MessageKey key, List<string> ids, BinaryNode? retryNode)
+        /// <summary>
+        /// Baileys <c>sendMessagesAgain</c>: answers a retry receipt by re-sending the messages (from the recent-message cache, then
+        /// <see cref="SocketConfig.GetMessage"/>) to the device that asked, after making sure we have a usable session with it.
+        /// </summary>
+        private async Task SendMessagesAgain(MessageKey key, List<string> ids, BinaryNode? retryNode, BinaryNode receiptNode)
         {
-            // the application supplies the messages (SocketConfig.GetMessage, Baileys getMessage)
-            var msgs = await Task.WhenAll(ids.Select(id => SocketConfig.GetMessage(
-                new MessageKey { RemoteJid = key.RemoteJid, FromMe = true, Id = id }, CancellationToken.None)));
-
             var remoteJid = key.RemoteJid;
             var participant = !string.IsNullOrWhiteSpace(key.Participant) ? key.Participant : remoteJid;
+
+            var retryCount = int.TryParse(retryNode?.getattr("count"), out var parsedCount) && parsedCount > 0 ? parsedCount : 1;
+            var msgId = ids[0];
+
+            var msgs = new List<Message?>();
+            foreach (var id in ids)
+            {
+                Message? msg = null;
+                if (SocketConfig.EnableRecentMessageCache)
+                {
+                    var cached = RetryManager.GetRecentMessage(remoteJid, id);
+                    if (cached != null)
+                    {
+                        msg = cached.Message;
+                        Logger.Debug(new { jid = remoteJid, id }, "found message in retry cache");
+                        RetryManager.MarkRetrySuccess(id);
+                    }
+                }
+
+                if (msg == null)
+                {
+                    // the application supplies the messages (SocketConfig.GetMessage, Baileys getMessage)
+                    msg = await SocketConfig.GetMessage(new MessageKey { RemoteJid = remoteJid, FromMe = true, Id = id, Participant = key.Participant }, CancellationToken.None).ConfigureAwait(false);
+                    if (msg != null)
+                    {
+                        Logger.Debug(new { jid = remoteJid, id }, "found message via getMessage");
+                        RetryManager.MarkRetrySuccess(id);
+                    }
+                }
+                msgs.Add(msg);
+            }
+
             // if it's the primary jid sending the request
             // just re-send the message to everyone
             // prevents the first message decryption failure
-            var sendToAll = JidUtils.JidDecode(participant)?.Device > 0;
-            await AssertSessions([participant], true);
+            var sendToAll = (JidUtils.JidDecode(participant)?.Device ?? 0) == 0;
+
+            var injectedFromBundle = false;
+            var bundle = SignalUtils.ExtractE2ESessionFromRetryReceipt(receiptNode);
+            if (bundle != null)
+            {
+                try
+                {
+                    await Repository.InjectE2ESessionAsync(participant, bundle).ConfigureAwait(false);
+                    injectedFromBundle = true;
+                    Logger.Debug(new { participant, retryCount }, "injected session from retry receipt key bundle");
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn(new { ex.Message, participant }, "failed to inject session from retry receipt");
+                }
+            }
+
+            if (!injectedFromBundle && GetBinaryNodeChildBuffer(receiptNode, "registration") != null)
+            {
+                var receivedRegId = GetBinaryNodeChildUInt(receiptNode, "registration", 4);
+                var info = await Repository.GetSessionInfoAsync(participant).ConfigureAwait(false);
+                if (info is { } existing && existing.RegistrationId != 0 && existing.RegistrationId != receivedRegId)
+                {
+                    Logger.Info(new { participant, stored = existing.RegistrationId, received = receivedRegId }, "reg id mismatch on retry without bundle, deleting session");
+                    await Repository.DeleteSessionAsync(participant).ConfigureAwait(false);
+                }
+            }
+
+            const int baseKeyCheckRetry = 2;
+            var sessionAddress = new ProtocolAddress(participant).ToString();
+            if (!string.IsNullOrEmpty(msgId) && SocketConfig.EnableRecentMessageCache)
+            {
+                var info = await Repository.GetSessionInfoAsync(participant).ConfigureAwait(false);
+                if (info is { } current)
+                {
+                    if (retryCount == baseKeyCheckRetry)
+                    {
+                        RetryManager.SaveBaseKey(sessionAddress, msgId, current.BaseKey);
+                    }
+                    else if (retryCount > baseKeyCheckRetry)
+                    {
+                        if (RetryManager.HasSameBaseKey(sessionAddress, msgId, current.BaseKey))
+                        {
+                            Logger.Warn(new { participant, retryCount }, "base key collision on retry, forcing fresh session");
+                            await Repository.DeleteSessionAsync(participant).ConfigureAwait(false);
+                        }
+                        RetryManager.DeleteBaseKey(sessionAddress, msgId);
+                    }
+                }
+            }
+
+            var shouldRecreateSession = false;
+            var recreateReason = "";
+            if (SocketConfig.EnableAutoSessionRecreation && SocketConfig.EnableRecentMessageCache && retryCount > 1 && !injectedFromBundle)
+            {
+                try
+                {
+                    var hasSession = await Repository.ValidateSessionAsync(participant).ConfigureAwait(false);
+                    var decision = RetryManager.ShouldRecreateSession(participant, hasSession, MessageRetryManager.ParseRetryErrorCode(retryNode?.getattr("error")));
+                    shouldRecreateSession = decision.Recreate;
+                    recreateReason = decision.Reason;
+                    if (shouldRecreateSession)
+                    {
+                        Logger.Debug(new { participant, retryCount, reason = recreateReason }, "recreating session for outgoing retry");
+                        await Repository.DeleteSessionAsync(participant).ConfigureAwait(false);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Logger.Warn(new { ex.Message, participant }, "failed to check session recreation for outgoing retry");
+                }
+            }
+
+            if (!injectedFromBundle)
+            {
+                await AssertSessions([participant], true).ConfigureAwait(false);
+            }
 
             if (JidUtils.IsJidGroup(remoteJid))
             {
-                await Keys.SetOneAsync(SignalKeyTypes.SenderKeyMemory, remoteJid, null);
+                await Keys.SetOneAsync(SignalKeyTypes.SenderKeyMemory, remoteJid, null).ConfigureAwait(false);
             }
-            Logger.Debug(new { participant, sendToAll }, "forced new session for retry recp");
+            Logger.Debug(new { participant, sendToAll, shouldRecreateSession, recreateReason, injectedFromBundle }, "prepared session for retry resend");
 
-
-            for (int i = 0; i < msgs.Length; i++)
+            for (int i = 0; i < msgs.Count; i++)
             {
-                if (msgs[i] != null)
+                var msg = msgs[i];
+                if (msg != null && RetryManager.WillSendMessageAgain(ids[i], participant))
                 {
-
-                    var msg = msgs[i]!;
-                    UpdateSendMessageAgainCount(ids[i], participant);
+                    RetryManager.UpdateSendMessageAgainCount(ids[i], participant);
                     var msgRelayOpts = new MessageRelayOptions()
                     {
                         MessageID = ids[i]
@@ -621,11 +802,11 @@ namespace BaileysCSharp.Core.Socket
                         msgRelayOpts.Participant = new MessageParticipant()
                         {
                             Jid = participant,
-                            Count = Convert.ToUInt64(retryNode.attrs["count"]),
+                            Count = Convert.ToUInt64(retryNode?.getattr("count") ?? "1"),
                         };
                     }
 
-                    await RelayMessage(remoteJid, msg, msgRelayOpts);
+                    await RelayMessage(remoteJid, msg, msgRelayOpts).ConfigureAwait(false);
                 }
                 else
                 {
@@ -634,158 +815,198 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
-        private bool WillSendMessageAgain(string id, string? participant)
+        private async Task HandleCall(BinaryNode node)
         {
-            var key = $"{id}:{participant}";
-            if (MessageRetries.TryGetValue(id, out var value))
-            {
-                return value < MaxMsgRetryCount;
-            }
-            else
-            {
-                return true;
-            }
-        }
-
-        private void UpdateSendMessageAgainCount(string id, string participant)
-        {
-            var key = $"{id}:{participant}";
-            if (MessageRetries.TryGetValue(id, out var value))
-            {
-                MessageRetries[key] = value + 1;
-            }
-            else
-            {
-                MessageRetries[key] = 1;
-            }
-        }
-
-        private async Task<bool> OnCall(BinaryNode node)
-        {
-            return await ProcessNodeWithBuffer(node, "handling call", HandleCall);
-        }
-
-        private Task HandleCall(BinaryNode node)
-        {
-            return Task.CompletedTask;
-        }
-
-        private async Task<bool> OnMessage(BinaryNode node)
-        {
-            return await ProcessNodeWithBuffer(node, "processing message", HandleMessage);
+            // call handling is not implemented yet; the stanza is still acked so the server does not redeliver it
+            await SendMessageAckAsync(node).ConfigureAwait(false);
         }
 
         private async Task HandleMessage(BinaryNode node)
         {
-            if (ShouldIgnoreJid(node.getattr("from")) && node.getattr("from") != "@s.whatsapp.net")
+            var encNode = GetBinaryNodeChild(node, "enc");
+            // Baileys: temporary fix for crashes and issues resulting of failed msmsg decryption
+            if (encNode?.getattr("type") == "msmsg")
             {
-                Logger.Debug(new { key = node.getattr("key") }, "ignored message");
-                SendMessageAck(node);
+                Logger.Debug(new { key = node.getattr("key") }, "ignored msmsg");
+                await SendMessageAckAsync(node, NackReasons.MissingMessageSecret).ConfigureAwait(false);
                 return;
             }
 
-            var msg = MessageDecoder.DecryptMessageNode(node, Creds.Me.ID, Creds.Me.LID, Repository, Logger);
-
-            if (msg.Msg.Message?.ProtocolMessage?.Type == Message.Types.ProtocolMessage.Types.Type.SharePhoneNumber)
+            // set once the stanza was answered (receipt or ack), so the error path does not answer it twice
+            var acked = false;
+            try
             {
-                if (node.getattr("sender_pn") != null)
-                {
-                    //Share Phone Number Handle Here
-                }
-            }
+                var msg = MessageDecoder.DecryptMessageNode(node, Creds.Me.ID, Creds.Me.LID, Repository, Logger);
 
-            await processingMutex.RunAsync(node.getattr("from") ?? "", async () =>
-            {
-                await msg.DecryptAsync();
-
-
-                // message failed to decrypt
-                if (msg.Msg.MessageStubType == WebMessageInfo.Types.StubType.Ciphertext)
+                if (msg.Msg.Message?.ProtocolMessage?.Type == Message.Types.ProtocolMessage.Types.Type.SharePhoneNumber)
                 {
-                    var encNode = GetBinaryNodeChild(node, "enc");
-                    await SendRetryRequest(node, encNode != null);
-                }
-                else
-                {
-                    // no type in the receipt => message delivered
-                    var type = MessageReceiptType.Undefined;
-                    var participant = msg.Msg.Key.Participant;
-                    if (msg.Category == "peer") // special peer message
+                    if (node.getattr("sender_pn") != null)
                     {
-                        type = MessageReceiptType.PeerMsg;
+                        //Share Phone Number Handle Here
                     }
-                    else if (msg.Msg.Key.FromMe) // message was sent by us from a different device
+                }
+
+                await processingMutex.RunAsync(node.getattr("from") ?? "", async () =>
+                {
+                    await msg.DecryptAsync();
+                    var msgKey = msg.Msg.Key!;
+
+                    if (SocketConfig.EnableRecentMessageCache && msgKey.RemoteJid != null && msgKey.Id != null && msg.Msg.Message != null)
                     {
-                        type = MessageReceiptType.Sender;
-                        // need to specially handle this case
-                        if (JidUtils.IsJidUser(msg.Author))
+                        RetryManager.AddRecentMessage(msgKey.RemoteJid, msgKey.Id, msg.Msg.Message);
+                    }
+
+                    // message failed to decrypt
+                    if (msg.Msg.MessageStubType == WebMessageInfo.Types.StubType.Ciphertext && msg.Category != "peer")
+                    {
+                        var now = SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds();
+                        var messageAge = now - (long)msg.Msg.MessageTimestamp;
+
+                        if (msg.Msg.MessageStubParameters.FirstOrDefault() == NoMessageFoundErrorText)
                         {
-                            participant = msg.Author;
+                            // Message arrived without encryption (e.g. CTWA ads messages). Baileys requests the content from the phone
+                            // (placeholder resend, PDO) here.
+                            // TODO(M5): placeholder resend; until then these fall through to the retry request below.
+                            var unavailableType = GetBinaryNodeChild(node, "unavailable")?.getattr("type");
+                            if (unavailableType is "bot_unavailable_fanout" or "hosted_unavailable_fanout" or "view_once_unavailable_fanout")
+                            {
+                                Logger.Debug(new { msgId = msgKey.Id, unavailableType }, "skipping placeholder resend for excluded unavailable type");
+                                acked = true;
+                                await SendMessageAckAsync(node).ConfigureAwait(false);
+                                return;
+                            }
+
+                            if (messageAge > PlaceholderMaxAgeSeconds)
+                            {
+                                Logger.Debug(new { msgId = msgKey.Id, messageAge }, "skipping placeholder resend for old message");
+                                acked = true;
+                                await SendMessageAckAsync(node).ConfigureAwait(false);
+                                return;
+                            }
+                        }
+
+                        // skip retry for expired status messages (>24h old)
+                        if (JidUtils.IsJidStatusBroadcast(msgKey.RemoteJid) && messageAge > StatusExpirySeconds)
+                        {
+                            Logger.Debug(new { msgId = msgKey.Id, messageAge, remoteJid = msgKey.RemoteJid }, "skipping retry for expired status message");
+                            acked = true;
+                            await SendMessageAckAsync(node).ConfigureAwait(false);
+                            return;
+                        }
+
+                        Logger.Debug("[handleMessage] Attempting retry request for failed decryption");
+
+                        // WAWeb only retry-receipts here; the server emits PreKeyLow if prekeys run low
+                        await retryMutex.RunAsync(async () =>
+                        {
+                            try
+                            {
+                                if (!IsConnected)
+                                {
+                                    Logger.Debug(new { node }, "Connection closed, skipping retry");
+                                    return;
+                                }
+
+                                await SendRetryRequest(node, encNode == null).ConfigureAwait(false);
+                                if (SocketConfig.RetryRequestDelayMs > 0)
+                                {
+                                    await Task.Delay(TimeSpan.FromMilliseconds(SocketConfig.RetryRequestDelayMs), SocketConfig.TimeProvider).ConfigureAwait(false);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                Logger.Error(new { ex.Message }, "Failed to send retry");
+                            }
+
+                            acked = true;
+                            await SendMessageAckAsync(node, NackReasons.UnhandledError).ConfigureAwait(false);
+                        }).ConfigureAwait(false);
+                    }
+                    else
+                    {
+                        if (msgKey.Id != null) RetryManager.CancelPendingPhoneRequest(msgKey.Id);
+
+                        if (!JidUtils.IsJidNewsletter(msgKey.RemoteJid))
+                        {
+                            // no type in the receipt => message delivered
+                            var type = MessageReceiptType.Undefined;
+                            var participant = msgKey.Participant;
+                            if (msg.Category == "peer") // special peer message
+                            {
+                                type = MessageReceiptType.PeerMsg;
+                            }
+                            else if (msgKey.FromMe) // message was sent by us from a different device
+                            {
+                                type = MessageReceiptType.Sender;
+                                // need to specially handle this case
+                                if (JidUtils.IsJidUser(msg.Author))
+                                {
+                                    participant = msg.Author;
+                                }
+                            }
+                            else if (!SendActiveReceipts)
+                            {
+                                type = MessageReceiptType.Inactive;
+                            }
+
+                            // the receipt answers the stanza (as in Baileys no separate ack is sent)
+                            acked = true;
+                            await SendReceiptAsync(msgKey.RemoteJid, participant, type, msgKey.Id!).ConfigureAwait(false);
+
+                            var isAnyHistoryMsg = HistoryUtil.GetHistoryMsg(msg.Msg.Message);
+                            if (isAnyHistoryMsg != null)
+                            {
+                                var jid = JidUtils.JidNormalizedUser(msgKey.RemoteJid);
+                                await SendReceiptAsync(jid, default, MessageReceiptType.HistSync, msgKey.Id!).ConfigureAwait(false);
+                            }
+                        }
+                        else
+                        {
+                            acked = true;
+                            await SendMessageAckAsync(node).ConfigureAwait(false);
+                            Logger.Debug(new { key = msg.Msg.Key }, "processed newsletter message without receipts");
                         }
                     }
-                    else if (!SendActiveReceipts)
-                    {
-                        type = MessageReceiptType.Inactive;
-                    }
 
-                    SendReceipt(msg.Msg.Key.RemoteJid, participant, type, msg.Msg.Key.Id);
+                    CleanMessage(msg.Msg, Creds.Me.ID);
 
-                    var isAnyHistoryMsg = HistoryUtil.GetHistoryMsg(msg.Msg.Message);
-                    if (isAnyHistoryMsg != null)
-                    {
-                        var jid = JidUtils.JidNormalizedUser(msg.Msg.Key.RemoteJid);
-                        SendReceipt(jid, default, MessageReceiptType.HistSync, msg.Msg.Key.Id);
-                    }
+                    await UpsertMessage(msg.Msg, node.getattr("offline") != null ? MessageEventType.Append : MessageEventType.Notify);
+                }).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(new { ex.Message, stack = ex.StackTrace, node }, "error in handling message");
+                if (!acked)
+                {
+                    await SendMessageAckAsync(node, NackReasons.UnhandledError).ConfigureAwait(false);
                 }
-
-                CleanMessage(msg.Msg, Creds.Me.ID);
-
-
-                await UpsertMessage(msg.Msg, node.getattr("offline") != null ? MessageEventType.Append : MessageEventType.Notify);
-            });
-            SendMessageAck(node);
+            }
         }
 
-        private bool ShouldIgnoreJid(string value)
+        /// <summary>Baileys <c>NO_MESSAGE_FOUND_ERROR_TEXT</c> (also what <see cref="MessageDecryptor"/> stores for a stanza without payload).</summary>
+        internal const string NoMessageFoundErrorText = "Message absent from node";
+        private const long PlaceholderMaxAgeSeconds = 14 * 24 * 60 * 60;
+        private const long StatusExpirySeconds = 24 * 60 * 60;
+
+        /// <summary>
+        /// Acks <paramref name="node"/> (Baileys <c>sendMessageAck</c>), optionally as a NACK with <paramref name="errorCode"/> (see
+        /// <see cref="NackReasons"/>). Goes through the single writer and is awaited; a failure (closed connection) is logged, not thrown.
+        /// </summary>
+        private async Task SendMessageAckAsync(BinaryNode node, int? errorCode = null)
         {
-            return false;
-        }
-
-        private void SendMessageAck(BinaryNode node)
-        {
-            var stanza = new BinaryNode("ack")
-            {
-                attrs = new Dictionary<string, string>()
-                    {
-                        {"id", node.attrs["id"] },
-                        {"to", node.attrs["from"] },
-                        {"class", node.tag },
-                    },
-            };
-            if (node.attrs.TryGetValue("participant", out var participant))
-            {
-                stanza.attrs["participant"] = participant;
-            }
-            if (node.attrs.TryGetValue("recipient", out var recipient))
-            {
-                stanza.attrs["recipient"] = recipient;
-            }
-
-            if (node.getattr("type") != null && (node.tag != "message" || GetBinaryNodeChild(node, "unavailable") != null))
-            {
-                stanza.attrs["type"] = node.attrs["type"];
-            }
-
-            if (node.tag == "message" && GetBinaryNodeChild(node, "unavailable") != null)
-            {
-                stanza.attrs["from"] = Creds.Me.ID;
-            }
-
+            var stanza = StanzaAck.Build(node, errorCode, Creds?.Me?.ID);
             Logger.Debug(new { recv = new { node.tag, node.attrs }, sent = stanza.attrs }, "sent ack");
-            SendNode(stanza);
+            try
+            {
+                await SendNodeAsync(stanza).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(new { ex.Message, node.tag, id = node.getattr("id") }, "failed to ack stanza");
+            }
         }
 
-        private void SendReceipt(string jid, string? participant, string type, params string[] messageIds)
+        private async Task SendReceiptAsync(string jid, string? participant, string type, params string[] messageIds)
         {
 
             var node = new BinaryNode("receipt")
@@ -835,102 +1056,71 @@ namespace BaileysCSharp.Core.Socket
                 };
             }
             Logger.Info(new { node.attrs, messageIds }, "sending receipt for messages");
-            SendNode(node);
+            await SendNodeAsync(node).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Baileys <c>sendRetryRequest</c>: asks the sender to re-send a message we could not decrypt. Bounded by the retry counter of
+        /// <see cref="RetryManager"/>; from the second request on (or when forced) the receipt carries a fresh pre-key bundle.
+        /// </summary>
         private async Task SendRetryRequest(BinaryNode node, bool forceIncludeKeys = false)
         {
             var msgId = node.attrs["id"];
 
-            //Check Retries
-            MessageRetries.TryAdd(msgId, 0);
-
-            var retryCount = MessageRetries[msgId];
-            if (retryCount > MaxMsgRetryCount)
+            if (RetryManager.HasExceededMaxRetries(msgId))
             {
-                Logger.Debug(new { retryCount, msgId }, "reached retry limit, clearing");
-                MessageRetries.Remove(msgId);
+                Logger.Debug(new { msgId }, "reached retry limit, clearing");
+                RetryManager.MarkRetryFailed(msgId);
                 return;
             }
-            retryCount++;
-            MessageRetries[msgId] = retryCount;
 
-            var deviceIdentity = ValidateConnectionUtil.EncodeSignedDeviceIdentity(Creds.Account, true);
+            var retryCount = RetryManager.IncrementRetryCount(msgId);
+            var fromJid = node.attrs["from"];
 
-            var receipt = new BinaryNode()
+            // Check if we should recreate the session
+            var shouldRecreateSession = false;
+            if (SocketConfig.EnableAutoSessionRecreation && SocketConfig.EnableRecentMessageCache && retryCount > 1)
             {
-                tag = "receipt",
-                attrs =
+                try
                 {
-                    {"id", msgId },
-                    {"type","retry" },
-                    {"to",node.attrs["from"] }
-                },
-                content = new BinaryNode[]
-                {
-                    new BinaryNode()
+                    var hasSession = await Repository.ValidateSessionAsync(fromJid).ConfigureAwait(false);
+                    var result = RetryManager.ShouldRecreateSession(fromJid, hasSession);
+                    shouldRecreateSession = result.Recreate;
+                    if (shouldRecreateSession)
                     {
-                        tag = "retry",
-                        attrs =
-                        {
-                            {"count",retryCount.ToString() },
-                            {"id", node.attrs["id"] },
-                            { "t", node.attrs["t"] },
-                            {"v","1" }
-                        }
-                    },
-                    new BinaryNode()
-                    {
-                        tag = "registration",
-                        attrs = { },
-                        content = EncodingHelper.EncodeBigEndian(Creds.RegistrationId)
+                        Logger.Debug(new { fromJid, retryCount, reason = result.Reason }, "recreating session for retry");
+                        // delete the existing session to force recreation
+                        await Repository.DeleteSessionAsync(fromJid).ConfigureAwait(false);
+                        forceIncludeKeys = true;
                     }
                 }
-            };
+                catch (Exception ex)
+                {
+                    Logger.Warn(new { ex.Message, fromJid }, "failed to check session recreation");
+                }
+            }
 
-            if (node.getattr("recipient") != null)
-            {
-                receipt.attrs["recipient"] = node.attrs["recipient"];
-            }
-            if (node.getattr("participant") != null)
-            {
-                receipt.attrs["participant"] = node.attrs["participant"];
-            }
-            if (node.getattr("participant") != null)
-            {
-                receipt.attrs["participant"] = node.attrs["participant"];
-            }
+            // TODO(M5): for retryCount <= 2 Baileys also schedules a phone request (requestPlaceholderResend, PDO) through
+            // RetryManager.SchedulePhoneRequest; the placeholder resend itself is not ported yet.
+
+            var deviceIdentity = ValidateConnectionUtil.EncodeSignedDeviceIdentity(Creds.Account, true);
 
             // generating the pre-key and sending the receipt happen in one key-store transaction (Baileys sendRetryRequest)
             await Keys.TransactionAsync(async () =>
             {
-            if (retryCount > 1 || forceIncludeKeys)
-            {
-                var preKeys = (await ValidateConnectionUtil.GetNextPreKeys(Creds, Keys, 1)).FirstOrDefault();
+                var receipt = RetryReceipt.Build(node, retryCount, Creds.RegistrationId);
 
-                BinaryNode[] content = receipt.content as BinaryNode[];
-                Array.Resize(ref content, content.Length + 1);
-
-                content[content.Length - 1] = new BinaryNode()
+                if (retryCount > 1 || forceIncludeKeys || shouldRecreateSession)
                 {
-                    tag = "keys",
-                    attrs = { },
-                    content = new BinaryNode[]
-                    {
-                        new BinaryNode(){ tag = "type", content = KEY_BUNDLE_TYPE},
-                        new BinaryNode(){ tag = "identity", content = KEY_BUNDLE_TYPE},
-                        ValidateConnectionUtil.XmppPreKey(preKeys.Value,preKeys.Key),
-                        ValidateConnectionUtil.XmppSignedPreKey(Creds.SignedPreKey),
-                        new BinaryNode(){tag = "device-identity", content = deviceIdentity}
-                    }
-                };
+                    var preKey = (await ValidateConnectionUtil.GetNextPreKeys(Creds, Keys, 1).ConfigureAwait(false)).First();
+                    RetryReceipt.AddKeys(receipt, Creds.SignedIdentityKey.Public, preKey, Creds.SignedPreKey, deviceIdentity);
 
-                EV.Emit(EmitType.Update, Creds);
-            }
+                    EV.Emit(EmitType.Update, Creds);
+                }
 
-            SendNode(receipt);
-            Logger.Info(new { msgAttrs = node.attrs, retryCount }, "sent retry receipt");
-            }, Creds.Me.ID);
+                await SendNodeAsync(receipt).ConfigureAwait(false);
+                Logger.Info(new { msgAttrs = node.attrs, retryCount }, "sent retry receipt");
+            }, Creds.Me.ID).ConfigureAwait(false);
         }
 
         #endregion

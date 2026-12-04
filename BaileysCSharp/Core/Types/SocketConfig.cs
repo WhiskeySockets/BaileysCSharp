@@ -46,6 +46,14 @@ namespace BaileysCSharp.Core.Types
         public int QrTimeout { get; set; }
         public bool MarkOnlineOnConnect { get; set; }
         public bool FireInitQueries { get; set; }
+        /// <summary>Retry requests sent / answered per message before giving up (Baileys <c>maxMsgRetryCount</c>).</summary>
+        public int MaxMsgRetryCount { get; set; } = 5;
+        /// <summary>Delay after each retry request (Baileys <c>retryRequestDelayMs</c>).</summary>
+        public int RetryRequestDelayMs { get; set; } = 250;
+        /// <summary>Cache recently sent messages so retry receipts can be answered without <see cref="GetMessage"/> (Baileys <c>enableRecentMessageCache</c>).</summary>
+        public bool EnableRecentMessageCache { get; set; } = true;
+        /// <summary>Recreate the Signal session on repeated retries (Baileys <c>enableAutoSessionRecreation</c>).</summary>
+        public bool EnableAutoSessionRecreation { get; set; } = true;
         public DefaultLogger Logger { get; set; }
         public bool Mobile => false;//For Now only multi device api
         /// <summary>Creds and key store. The socket wraps the key store itself (cache + transactions, like Baileys); it stays owned by the caller.</summary>

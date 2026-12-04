@@ -52,6 +52,25 @@ namespace BaileysCSharp.Core.Utils
             }
             return null;
         }
+        /// <summary>
+        /// Baileys <c>assertNodeErrorFree</c>: throws a <see cref="Boom"/> (text from the <c>text</c> attribute; the
+        /// error attributes, incl. the server <c>code</c>, are the data; StatusCode is 500 like the Baileys Boom default so a query error is never mistaken for logged-out/replaced) when the node has an <c>error</c> child.
+        /// </summary>
+        public static void AssertNodeErrorFree(BinaryNode? node)
+        {
+            var errNode = GetBinaryNodeChild(node, "error");
+            if (errNode == null)
+            {
+                return;
+            }
+
+            errNode.attrs.TryGetValue("text", out var text);
+            
+
+            throw new BaileysCSharp.Core.Exceptions.Boom(string.IsNullOrEmpty(text) ? "Unknown error" : text,
+                new BaileysCSharp.Core.Exceptions.BoomData(500, errNode.attrs));
+        }
+
         public static BinaryNode[] GetBinaryNodeChildren(BinaryNode? message, string tag)
         {
             if (message?.content is BinaryNode[] messages)

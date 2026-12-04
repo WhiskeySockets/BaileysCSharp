@@ -75,6 +75,38 @@ namespace BaileysCSharp.Core.Signal
             return Keys.TransactionAsync(() => builder.ProcessAsync(senderName, senderMsg), senderKeyDistributionMessage.GroupId);
         }
 
+        /// <summary>Baileys <c>getSessionInfo</c>: registration id and base key of the open session with <paramref name="jid"/>, null when there is none.</summary>
+        public async Task<(uint RegistrationId, byte[] BaseKey)?> GetSessionInfoAsync(string jid)
+        {
+            var record = await Storage.LoadSessionAsync(new ProtocolAddress(jid)).ConfigureAwait(false);
+            var open = record?.GetOpenSession();
+            if (open?.IndexInfo?.BaseKey == null)
+            {
+                return null;
+            }
+            return (open.RegistrationId, open.IndexInfo.BaseKey);
+        }
+
+        /// <summary>Baileys <c>validateSession</c>: true when an open session with <paramref name="jid"/> exists.</summary>
+        public async Task<bool> ValidateSessionAsync(string jid)
+        {
+            try
+            {
+                var record = await Storage.LoadSessionAsync(new ProtocolAddress(jid)).ConfigureAwait(false);
+                return record?.GetOpenSession() != null;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        /// <summary>Deletes the stored session with <paramref name="jid"/> so the next send/retry builds a fresh one.</summary>
+        public Task DeleteSessionAsync(string jid)
+        {
+            return Keys.SetOneAsync(SignalKeyTypes.Session, new ProtocolAddress(jid).ToString(), null).AsTask();
+        }
+
         internal Task InjectE2ESessionAsync(string jid, E2ESession session)
         {
             var addr = new ProtocolAddress(jid);

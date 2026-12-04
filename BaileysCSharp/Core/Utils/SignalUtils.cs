@@ -25,6 +25,48 @@ namespace BaileysCSharp.Core.Utils
             return key;
         }
 
+        /// <summary>
+        /// Baileys <c>extractE2ESessionFromRetryReceipt</c>: the pre-key bundle (<c>keys</c> child) a peer attaches to a retry receipt,
+        /// or null when it is absent or malformed.
+        /// </summary>
+        public static E2ESession? ExtractE2ESessionFromRetryReceipt(BinaryNode receipt)
+        {
+            var keysNode = GetBinaryNodeChild(receipt, "keys");
+            if (keysNode == null) return null;
+
+            var typeBuf = GetBinaryNodeChildBuffer(keysNode, "type");
+            if (typeBuf == null || typeBuf.Length != 1 || typeBuf[0] != Constants.KEY_BUNDLE_TYPE[0]) return null;
+
+            var identity = GetBinaryNodeChildBuffer(keysNode, "identity");
+            var skey = GetBinaryNodeChild(keysNode, "skey");
+            if (identity == null || identity.Length != 32 || skey == null) return null;
+
+            if (GetBinaryNodeChildBuffer(receipt, "registration") == null) return null;
+            var registrationId = GetBinaryNodeChildUInt(receipt, "registration", 4);
+
+            var signedPubKey = GetBinaryNodeChildBuffer(skey, "value");
+            var signedSig = GetBinaryNodeChildBuffer(skey, "signature");
+            if (signedPubKey == null || signedPubKey.Length != 32 || signedSig == null || GetBinaryNodeChildBuffer(skey, "id") == null) return null;
+            var signedKeyId = GetBinaryNodeChildUInt(skey, "id", 3);
+
+            PreKeyPair? preKey = null;
+            var preKeyNode = GetBinaryNodeChild(keysNode, "key");
+            if (preKeyNode != null)
+            {
+                var preKeyPub = GetBinaryNodeChildBuffer(preKeyNode, "value");
+                if (preKeyPub == null || preKeyPub.Length != 32 || GetBinaryNodeChildBuffer(preKeyNode, "id") == null) return null;
+                preKey = new PreKeyPair { KeyId = GetBinaryNodeChildUInt(preKeyNode, "id", 3), Public = GenerateSignalPubKey(preKeyPub) };
+            }
+
+            return new E2ESession
+            {
+                RegistrationId = registrationId,
+                IdentityKey = GenerateSignalPubKey(identity),
+                SignedPreKey = new SignedPreKey { KeyId = signedKeyId, Public = GenerateSignalPubKey(signedPubKey), Signature = signedSig },
+                PreKey = preKey!,
+            };
+        }
+
         public static async Task ParseAndInjectE2ESessions(BinaryNode node, SignalRepository repository)
         {
             var nodes = GetBinaryNodeChildren(GetBinaryNodeChild(node, "list"), "user");

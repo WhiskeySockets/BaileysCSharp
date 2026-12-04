@@ -32,6 +32,7 @@ namespace BaileysCSharp.Core.Socket
             base.Dispose(disposing);
             if (disposing)
             {
+                RetryManager.Dispose();
             }
         }
 
@@ -40,8 +41,12 @@ namespace BaileysCSharp.Core.Socket
         // usync device lists (Baileys userDevicesCache, DEFAULT_CACHE_TTLS.USER_DEVICES = 5 min)
         private readonly TtlSignalCache userDevicesCache = new TtlSignalCache();
 
+        /// <summary>Retry counters and the recent-sent-messages cache (Baileys <c>messageRetryManager</c>).</summary>
+        protected MessageRetryManager RetryManager { get; }
+
         public MessagesSendSocket([NotNull] SocketConfig config) : base(config)
         {
+            RetryManager = new MessageRetryManager(config.Logger, config.MaxMsgRetryCount, config.TimeProvider);
         }
 
         private async Task<List<JidWithDevice>> GetUSyncDevices(string[] jids, bool useCache, bool ignoreZeroDevices)
@@ -569,7 +574,13 @@ namespace BaileysCSharp.Core.Socket
 
             Logger.Debug(new { msgId = options.MessageID }, $"sending message to ${participants.Count} devices");
 
-            SendNode(stanza);
+            await SendNodeAsync(stanza).ConfigureAwait(false);
+
+            // Baileys: cache the sent message so a retry receipt can be answered without getMessage (not for single-device resends)
+            if (SocketConfig.EnableRecentMessageCache && options.Participant == null)
+            {
+                RetryManager.AddRecentMessage(destinationJid, options.MessageID, message);
+            }
             }, meId);
         }
 

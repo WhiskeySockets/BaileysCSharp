@@ -41,6 +41,7 @@ namespace BaileysCSharp.Core.Socket
         private static readonly TimeSpan EventDrainTimeout = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan EndJoinTimeout = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan DisposeWaitTimeout = TimeSpan.FromSeconds(10);
+        private static readonly TimeSpan OfflineDrainTimeout = TimeSpan.FromSeconds(60);
 
         /// <summary>
         /// True once the socket was ended (for any cause). A <see cref="WASocket"/> is single-use: after the close event it is terminal,
@@ -58,7 +59,6 @@ namespace BaileysCSharp.Core.Socket
         /// <summary>True while the WebSocket of the current connection is open and not being stopped.</summary>
         public bool IsConnected => connection?.IsOpen ?? false;
 
-        protected Dictionary<string, int> MessageRetries = new Dictionary<string, int>();
         protected Dictionary<string, Func<BinaryNode, Task<bool>>> events = new Dictionary<string, Func<BinaryNode, Task<bool>>>();
 
         protected SignalRepository Repository { get; set; }
@@ -130,7 +130,6 @@ namespace BaileysCSharp.Core.Socket
             Repository.Dispose();
             EV.Dispose();
             events.Clear();
-            MessageRetries.Clear();
         }
 
         /// <summary>Ends the connection. With <paramref name="waitForClose"/> it waits (up to 10 s) for the close to complete.</summary>
@@ -210,8 +209,21 @@ namespace BaileysCSharp.Core.Socket
             return true;
         }
 
-        private Task<bool> HandleOfflineSyncDone(BinaryNode node)
+        /// <summary>Completes when stanzas flagged <c>offline</c> that were queued so far have been processed (see <see cref="MessagesReceiveSocket"/>).</summary>
+        protected virtual Task WaitForOfflineNodesAsync() => Task.CompletedTask;
+
+        private async Task<bool> HandleOfflineSyncDone(BinaryNode node)
         {
+            // the offline backlog is processed on its own loop: the buffer must not be flushed before it is worked off
+            try
+            {
+                await WaitForOfflineNodesAsync().WaitAsync(OfflineDrainTimeout, Time).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                Logger.Warn("offline nodes were not processed in time, continuing");
+            }
+
             var child = GetBinaryNodeChild(node, "offline");
             var offlineNotifs = child?.getattr("count").ToUInt32();
             Logger.Info($"handled {offlineNotifs} offline messages/notifications");
@@ -224,7 +236,7 @@ namespace BaileysCSharp.Core.Socket
 
             EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { ReceivedPendingNotifications = true });
 
-            return Task.FromResult(true);
+            return true;
         }
 
         #region Keep alive
@@ -604,7 +616,8 @@ namespace BaileysCSharp.Core.Socket
             return QueryAsync(iq);
         }
 
-        public Task<BinaryNode> QueryAsync(BinaryNode iq, TimeSpan? timeout = null, CancellationToken ct = default)
+        /// <summary>As Baileys <c>query</c>: a response carrying an <c>error</c> child fails with a <see cref="Boom"/> (code and text from the node).</summary>
+        public async Task<BinaryNode> QueryAsync(BinaryNode iq, TimeSpan? timeout = null, CancellationToken ct = default)
         {
             if (!iq.attrs.TryGetValue("id", out var id))
             {
@@ -612,7 +625,9 @@ namespace BaileysCSharp.Core.Socket
             }
 
             var effectiveTimeout = timeout ?? TimeSpan.FromMilliseconds(SocketConfig.DefaultQueryTimeoutMs);
-            return pendingQueries.QueryAsync(id, () => SendNodeAsync(iq, ct), effectiveTimeout, Time, ct);
+            var result = await pendingQueries.QueryAsync(id, () => SendNodeAsync(iq, ct), effectiveTimeout, Time, ct).ConfigureAwait(false);
+            AssertNodeErrorFree(result);
+            return result;
         }
 
         public async Task<byte[]> NextMessage(byte[] bytes)

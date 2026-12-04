@@ -36,6 +36,8 @@ namespace BaileysCSharp.Core.Types.Messages
         public Message? Message { get; set; }
         public WebMessageInfo.Types.StubType? MessageStubType { get; set; }
         public WebMessageInfo.Types.Status? Status { get; set; }
+        /// <summary>Baileys <c>messageStubParameters</c> of an update (e.g. the error code of a failed ack).</summary>
+        public IList<string>? MessageStubParameters { get; set; }
         public MessageKey Key { get; set; }
         public bool? Starred { get; set; }
     }
