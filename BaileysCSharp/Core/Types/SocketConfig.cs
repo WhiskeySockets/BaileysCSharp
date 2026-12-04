@@ -94,9 +94,10 @@ namespace BaileysCSharp.Core.Types
                 return Path.GetDirectoryName(typeof(BaseSocket).Assembly.Location);
             }
         }
-        public SignalRepository MakeSignalRepository(AuthenticationState auth, BaileysCSharp.Core.Logging.ILogger? logger = null)
+        public SignalRepository MakeSignalRepository(AuthenticationState auth, BaileysCSharp.Core.Logging.ILogger? logger = null,
+            Func<IReadOnlyList<string>, Task<IReadOnlyList<BaileysCSharp.Core.Events.LidMapping>?>>? pnToLid = null)
         {
-            return new SignalRepository(auth, null, logger ?? Logger);
+            return new SignalRepository(auth, null, logger ?? Logger, pnToLid, TimeProvider);
         }
 
         internal Message PatchMessageBeforeSending(Message message, string[] jids)

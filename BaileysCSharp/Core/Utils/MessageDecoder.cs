@@ -1,10 +1,4 @@
-﻿using Org.BouncyCastle.Cms;
-using Proto;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+﻿using Proto;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Signal;
@@ -16,47 +10,55 @@ namespace BaileysCSharp.Core.Utils
 
     public class MessageDecoder
     {
-        public static MessageDecryptor DecryptMessageNode(BinaryNode stanza, string meId, string meLid, SignalRepository repository, DefaultLogger logger)
+        /// <summary>
+        /// Baileys <c>decodeMessageNode</c>: parses (does not decrypt) a message stanza. Handles PN, LID and hosted chats, groups,
+        /// broadcasts and newsletters, and records the stanza's addressing information (<c>addressing_mode</c> and the alternate
+        /// PN/LID of the sender) on the message key.
+        /// </summary>
+        public static MessageDecryptor DecryptMessageNode(BinaryNode stanza, string meId, string? meLid, SignalRepository repository, ILogger logger)
         {
+            string chatId;
+            string msgType;
+            string author;
+            var fromMe = false;
 
-            string chatId = "";
-            string msgType = "";
-            string author = "";
-
-            var msgId = stanza.attrs["id"];
-            var from = stanza.attrs["from"];
+            var msgId = stanza.getattr("id");
+            var from = stanza.getattr("from");
             var participant = stanza.getattr("participant");
             var recipient = stanza.getattr("recipient");
 
-            if (IsJidUser(from))
+            if (string.IsNullOrEmpty(msgId))
             {
-                if (!string.IsNullOrWhiteSpace(recipient))
-                {
-                    if (!AreJidsSameUser(from, meId))
-                    {
-                        throw new Boom("recipient present, but msg not from me", Events.DisconnectReason.MissMatch);
-                    }
-                    chatId = recipient;
-                }
-                else
-                {
-                    chatId = from;
-                }
-                msgType = "chat";
-                author = from;
+                throw new Boom("Invalid message stanza: missing id attribute", new BoomData(stanza.attrs));
             }
-            else if (IsLidUser(from))
+            if (string.IsNullOrEmpty(from))
             {
-                if (!string.IsNullOrWhiteSpace(recipient))
+                throw new Boom("Invalid message stanza: missing from attribute", new BoomData(stanza.attrs));
+            }
+
+            var addressing = AddressingContext.Extract(stanza);
+
+            bool IsMe(string jid) => AreJidsSameUser(jid, meId);
+            bool IsMeLid(string jid) => !string.IsNullOrEmpty(meLid) && AreJidsSameUser(jid, meLid);
+
+            if (IsJidUser(from) || IsLidUser(from) || IsHostedLidUser(from) || IsHostedPnUser(from))
+            {
+                if (!string.IsNullOrWhiteSpace(recipient) && !recipient.EndsWith("@bot"))
                 {
-                    if (!AreJidsSameUser(from, meLid))
+                    if (!IsMe(from) && !IsMeLid(from))
                     {
                         throw new Boom("recipient present, but msg not from me", Events.DisconnectReason.MissMatch);
                     }
+                    fromMe = true;
                     chatId = recipient;
                 }
                 else
                 {
+                    // peer-routed self stanzas (history sync, app-state sync) have no recipient but are still from us
+                    if (IsMe(from) || IsMeLid(from))
+                    {
+                        fromMe = true;
+                    }
                     chatId = from;
                 }
                 msgType = "chat";
@@ -64,68 +66,76 @@ namespace BaileysCSharp.Core.Utils
             }
             else if (IsJidGroup(from))
             {
-                if (participant == null)
+                if (string.IsNullOrEmpty(participant))
                 {
                     throw new Boom("No participant in group message", Events.DisconnectReason.MissMatch);
                 }
-                else
+
+                if (IsMe(participant) || IsMeLid(participant))
                 {
-                    msgType = "group";
-                    author = participant;
-                    chatId = from;
+                    fromMe = true;
                 }
+                msgType = "group";
+                author = participant;
+                chatId = from;
             }
             else if (IsBroadcast(from))
             {
-                if (participant == null)
+                if (string.IsNullOrEmpty(participant))
                 {
                     throw new Boom("No participant in group message", Events.DisconnectReason.MissMatch);
                 }
+
+                var isParticipantMe = IsMe(participant);
+                if (IsJidStatusBroadcast(from))
+                {
+                    msgType = isParticipantMe ? "direct_peer_status" : "other_status";
+                }
                 else
                 {
-                    var isParticipantMe = AreJidsSameUser(meId, participant);
-
-                    if (IsJidStatusBroadcast(from))
-                    {
-                        msgType = isParticipantMe ? "direct_peer_status" : "other_status";
-                    }
-                    else
-                    {
-                        msgType = isParticipantMe ? "peer_broadcast" : "other_broadcast";
-                    }
-
-                    chatId = from;
-                    author = participant;
+                    msgType = isParticipantMe ? "peer_broadcast" : "other_broadcast";
                 }
+
+                fromMe = isParticipantMe;
+                chatId = from;
+                author = participant;
             }
             else if (IsJidNewsletter(from))
             {
+                msgType = "newsletter";
                 chatId = from;
-            }
-
-            var notify = stanza.getattr("notify");
-            bool fromMe;
-            if (IsLidUser(from))
-            {
-                fromMe = AreJidsSameUser(meLid, !string.IsNullOrWhiteSpace(participant) ? participant : from);
+                author = from;
+                if (IsMe(from) || IsMeLid(from))
+                {
+                    fromMe = true;
+                }
             }
             else
             {
-                fromMe = AreJidsSameUser(meId, !string.IsNullOrWhiteSpace(participant) ? participant : from);
+                throw new Boom("Unknown message type", new BoomData(stanza.attrs));
             }
+
+            var isGroupChat = IsJidGroup(chatId);
+            var notify = stanza.getattr("notify");
+
+            var key = new MessageKey()
+            {
+                RemoteJid = chatId,
+                Id = msgId,
+                FromMe = fromMe,
+                Participant = participant ?? "",
+                AddressingMode = addressing.AddressingMode,
+                RemoteJidAlt = !isGroupChat ? addressing.SenderAlt : null,
+                RemoteJidUsername = !isGroupChat ? (stanza.getattr("peer_recipient_username") ?? stanza.getattr("recipient_username")) : null,
+                ParticipantAlt = isGroupChat ? addressing.SenderAlt : null,
+                ParticipantUsername = !string.IsNullOrEmpty(participant) ? stanza.getattr("participant_username") : null
+            };
 
             var fullMessage = new WebMessageInfo()
             {
-                Key = new MessageKey()
-                {
-                    RemoteJid = chatId,
-                    Id = msgId,
-                    FromMe = fromMe,
-                    Participant = participant ?? "",
-                },
+                Key = key,
                 PushName = notify ?? "",
                 Broadcast = IsBroadcast(from)
-
             };
 
             if (fromMe)
@@ -133,14 +143,14 @@ namespace BaileysCSharp.Core.Utils
                 fullMessage.Status = WebMessageInfo.Types.Status.ServerAck;
             }
 
-
             return new MessageDecryptor(repository)
             {
                 Stanza = stanza,
                 Msg = fullMessage,
                 Author = author,
                 Category = stanza.getattr("category") ?? "",
-                Sender = msgType == "chat" ? author : chatId
+                Sender = msgType == "chat" ? author : chatId,
+                Logger = logger
             };
         }
 

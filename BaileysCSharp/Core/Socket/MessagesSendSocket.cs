@@ -11,6 +11,7 @@ using BaileysCSharp.Core.Types.Sending.Interfaces;
 using BaileysCSharp.Core.Utils;
 using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
+using BaileysCSharp.Core.WAUSync;
 using static BaileysCSharp.Core.Utils.MessageUtil;
 using static BaileysCSharp.Core.Utils.GenericUtils;
 using static BaileysCSharp.Core.Utils.JidUtils;
@@ -49,6 +50,11 @@ namespace BaileysCSharp.Core.Socket
             RetryManager = new MessageRetryManager(config.Logger, config.MaxMsgRetryCount, config.TimeProvider);
         }
 
+        /// <summary>
+        /// Baileys <c>getUSyncDevices</c>: the devices of the given users from the cache or a usync query (device + LID protocols, message
+        /// context). Also learns LID mappings from the response (stored, and PN sessions of newly mapped users move to the LID address)
+        /// and persists the <c>device-list</c> key used by session migration. Hosted (Cloud API) devices are not returned.
+        /// </summary>
         private async Task<List<JidWithDevice>> GetUSyncDevices(string[] jids, bool useCache, bool ignoreZeroDevices)
         {
             var deviceResults = new List<JidWithDevice>();
@@ -57,7 +63,7 @@ namespace BaileysCSharp.Core.Socket
                 Logger.Debug("not using cache for devices");
             }
 
-            var users = new List<BinaryNode>();
+            var toFetch = new List<string>();
             foreach (var jid in jids)
             {
                 var user = JidDecode(jid).User;
@@ -72,71 +78,57 @@ namespace BaileysCSharp.Core.Socket
                 }
                 else
                 {
-                    users.Add(new BinaryNode("user")
-                    {
-                        attrs = { { "jid", normalJid } }
-                    });
+                    toFetch.Add(normalJid);
                 }
             }
 
-            var iq = new BinaryNode()
+            if (toFetch.Count == 0)
             {
-                tag = "iq",
-                attrs =
-                {
-                    {"to", S_WHATSAPP_NET },
-                    {"type" , "get" },
-                    {"xmlns","usync" }
-                },
-                content = new BinaryNode[]
-                {
-                    new BinaryNode()
-                    {
-                        tag = "usync",
-                        attrs =
-                        {
-                            {"sid", GenerateMessageTag() },
-                            {"mode","query" },
-                            {"last","true" },
-                            {"index","0" },
-                            {"context","message" }
-                        },
-                        content = new BinaryNode[]
-                        {
-                            new BinaryNode()
-                            {
-                                tag = "query",
-                                content = new BinaryNode[]
-                                {
-                                    new BinaryNode()
-                                    {
-                                        tag = "devices",
-                                        attrs =
-                                        {
-                                            {"version", "2" }
-                                        }
-                                    }
-                                },
-                            },
-                            new BinaryNode()
-                            {
-                                tag ="list",
-                                content = users.ToArray()
-                            }
-                        }
-                    }
-                }
-            };
+                return deviceResults;
+            }
 
-            var result = await Query(iq);
-            var extracted = ExtractDeviceJids(result, Creds.Me.ID, ignoreZeroDevices);
-            Dictionary<string, List<JidWithDevice>> deviceMap = new Dictionary<string, List<JidWithDevice>>();
+            var query = new USyncQuery().WithContext("message").WithDeviceProtocol().WithLidProtocol();
+            foreach (var jid in toFetch)
+            {
+                query.WithUser(new USyncUser().WithId(jid));
+            }
+
+            var result = await ExecuteUSyncQueryAsync(query).ConfigureAwait(false);
+            if (result == null)
+            {
+                return deviceResults;
+            }
+
+            // LID mappings that were not known before (their PN sessions are migrated once the device list is stored)
+            var newMappings = new List<Events.LidMapping>();
+            var lidResults = result.List.Where(x => !string.IsNullOrEmpty(x.Lid)).Select(x => new Events.LidMapping(x.Id, x.Lid!)).ToList();
+            if (lidResults.Count > 0)
+            {
+                Logger.Trace("Storing LID maps from device call");
+                try
+                {
+                    var known = await Repository.LidMapping.GetPnsForLidsAsync(lidResults.Select(x => x.Lid).ToList()).ConfigureAwait(false);
+                    var knownLids = new HashSet<string>(known?.Select(x => x.Lid) ?? []);
+                    newMappings = lidResults.Where(x => !knownLids.Contains(x.Lid)).ToList();
+                    await Repository.LidMapping.StoreLidPnMappingsAsync(lidResults).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Warn(new { ex.Message, count = lidResults.Count }, "failed to store LID maps from device call");
+                }
+            }
+
+            var extracted = ExtractDeviceJids(result.List, Creds.Me.ID, Creds.Me.LID, ignoreZeroDevices);
+            var deviceMap = new Dictionary<string, List<JidWithDevice>>();
 
             foreach (var item in extracted)
             {
-                deviceMap[item.User] = deviceMap.ContainsKey(item.User) == true ? deviceMap[item.User] : new List<JidWithDevice>();
+                if (!deviceMap.TryGetValue(item.User, out var list))
+                {
+                    deviceMap[item.User] = list = new List<JidWithDevice>();
+                }
 
-                deviceMap[item.User].Add(item);
+                list.Add(item);
                 deviceResults.Add(item);
             }
 
@@ -145,38 +137,63 @@ namespace BaileysCSharp.Core.Socket
                 userDevicesCache.Set(item.Key, item.Value.ToArray());
             }
 
+            try
+            {
+                var update = new SignalDataSet();
+                foreach (var (user, devices) in deviceMap)
+                {
+                    if (devices.Count > 0)
+                    {
+                        update.Set(SignalKeyTypes.DeviceList, user, devices.Select(d => (d.Device ?? 0).ToString()).ToArray());
+                    }
+                }
+
+                if (!update.IsEmpty)
+                {
+                    await Keys.SetAsync(update).ConfigureAwait(false);
+                    Logger.Debug(new { userCount = update.Count }, "stored user device lists for bulk migration");
+                }
+
+                foreach (var mapping in newMappings)
+                {
+                    await Repository.MigrateSessionAsync(mapping.Pn, mapping.Lid).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.Warn(new { ex.Message }, "failed to store user device lists / migrate sessions");
+            }
 
             return deviceResults;
         }
 
+        /// <summary>
+        /// Baileys <c>assertSessions</c>: fetches the key bundle of every jid without an open session (or of all with <paramref name="force"/>).
+        /// PN jids with a known LID are fetched under their LID, since that is where their session lives.
+        /// </summary>
         protected async Task<bool> AssertSessions(List<string> jids, bool force)
         {
             var didFetchNewSession = false;
-            List<string> jidsRequiringFetch = new List<string>();
-            if (force)
+            var jidsRequiringFetch = new List<string>();
+            foreach (var jid in jids.Distinct())
             {
-                jidsRequiringFetch = jids.ToList();
-            }
-            else
-            {
-                var addrs = jids.Select(x => new ProtocolAddress(x)).ToList();
-                var sessions = await Keys.GetAsync(SignalKeyTypes.Session, addrs.Select(x => x.ToString()).ToList());
-                foreach (var jid in jids)
+                if (!force && await Repository.ValidateSessionAsync(jid).ConfigureAwait(false))
                 {
-                    if (!sessions.ContainsKey(new ProtocolAddress(jid).ToString()))
-                    {
-                        jidsRequiringFetch.Add(jid.ToString());
-                    }
-                    else if (sessions[new ProtocolAddress(jid).ToString()] == null)
-                    {
-                        jidsRequiringFetch.Add(jid.ToString());
-                    }
+                    continue;
                 }
+                jidsRequiringFetch.Add(jid);
             }
 
             if (jidsRequiringFetch.Count > 0)
             {
-                Logger.Debug(new { jidsRequiringFetch }, "fetching sessions");
+                // LID if mapped, otherwise original
+                var pnJids = jidsRequiringFetch.Where(j => IsPnUser(j) || IsHostedPnUser(j)).ToList();
+                var mapped = pnJids.Count > 0 ? await Repository.LidMapping.GetLidsForPnsAsync(pnJids).ConfigureAwait(false) : null;
+                var lidByPn = (mapped ?? []).GroupBy(m => m.Pn).ToDictionary(g => g.Key, g => g.First().Lid);
+                var wireJids = jidsRequiringFetch.Select(j => lidByPn.TryGetValue(j, out var lid) ? lid : j).Distinct().ToList();
+
+
+                Logger.Debug(new { jidsRequiringFetch, wireJids }, "fetching sessions");
                 var result = await Query(new BinaryNode()
                 {
                     tag = "iq",
@@ -192,14 +209,11 @@ namespace BaileysCSharp.Core.Socket
                         {
                             tag = "key",
                             attrs = { },
-                            content = jidsRequiringFetch.Select(x => new BinaryNode()
+                            content = wireJids.Select(x =>
                             {
-                                tag = "user",
-                                attrs =
-                                {
-                                    {"jid",x }
-                                }
-
+                                var user = new BinaryNode() { tag = "user", attrs = { { "jid", x } } };
+                                if (force) user.attrs["reason"] = "identity";
+                                return user;
                             }).ToArray()
                         }
                     }

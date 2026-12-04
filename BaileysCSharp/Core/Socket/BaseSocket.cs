@@ -11,6 +11,8 @@ using BaileysCSharp.Core.Utils;
 using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
 using BaileysCSharp.Core.Signal.LibSignal;
+using BaileysCSharp.Core.WAUSync;
+using static BaileysCSharp.Core.Utils.JidUtils;
 using Google.Protobuf;
 using Proto;
 using System.Diagnostics.CodeAnalysis;
@@ -541,8 +543,39 @@ namespace BaileysCSharp.Core.Socket
             EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Connection = WAConnectionState.Open });
             SendUnifiedSession();
 
-            // TODO(M5): own LID-PN mapping, own device list ('device-list' key) and migrateSession(me.id, me.lid) for `lid` (Baileys CB:success tail)
+            if (!string.IsNullOrEmpty(lid) && Creds?.Me != null)
+            {
+                _ = Task.Run(() => StoreOwnLidMappingAsync(lid));
+            }
             return true;
+        }
+
+        /// <summary>
+        /// Tail of Baileys' <c>CB:success</c> handler: stores our own PN to LID mapping, our own device list (the <c>device-list</c> key,
+        /// needed for bulk session migration) and migrates our own PN session to the LID address. Failures are logged only.
+        /// </summary>
+        internal async Task StoreOwnLidMappingAsync(string myLid)
+        {
+            var myPn = Creds?.Me?.ID;
+            if (string.IsNullOrEmpty(myLid) || string.IsNullOrEmpty(myPn))
+            {
+                return;
+            }
+
+            try
+            {
+                await Repository.LidMapping.StoreLidPnMappingsAsync([new Events.LidMapping(myPn, myLid)]).ConfigureAwait(false);
+
+                var me = JidDecode(myPn)!;
+                await Keys.SetOneAsync(SignalKeyTypes.DeviceList, me.User, new[] { (me.Device ?? 0).ToString() }).ConfigureAwait(false);
+
+                await Repository.MigrateSessionAsync(myPn, myLid).ConfigureAwait(false);
+                Logger.Info(new { myPn, myLid }, "Own LID session created successfully");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.Error(new { ex.Message, lid = myLid }, "Failed to create own LID session");
+            }
         }
 
         /// <summary>Validates the key bundle on the server; when the server has no digest the pre-keys are uploaded and this throws (Baileys <c>digestKeyBundle</c>).</summary>
@@ -673,6 +706,48 @@ namespace BaileysCSharp.Core.Socket
             var result = await pendingQueries.QueryAsync(id, () => SendNodeAsync(iq, ct), effectiveTimeout, Time, ct).ConfigureAwait(false);
             AssertNodeErrorFree(result);
             return result;
+        }
+
+        /// <summary>
+        /// Baileys <c>executeUSyncQuery</c>: sends the usync IQ built from <paramref name="query"/> and parses the result with its protocols.
+        /// Null when the response is not a <c>result</c>. Throws when the query has no protocol or the server answers with an error.
+        /// </summary>
+        public async Task<USyncQueryResult?> ExecuteUSyncQueryAsync(USyncQuery query, CancellationToken ct = default)
+        {
+            var iq = query.BuildIq(GenerateMessageTag());
+            var result = await QueryAsync(iq, null, ct).ConfigureAwait(false);
+            return query.ParseResult(result);
+        }
+
+        /// <summary>
+        /// Baileys <c>pnFromLIDUSync</c>: asks the server for the LIDs of phone-number jids (usync <c>lid</c> protocol, background context).
+        /// This is the network fallback of <see cref="LidMappingStore"/>.
+        /// </summary>
+        protected async Task<IReadOnlyList<Events.LidMapping>?> PnToLidUSyncAsync(IReadOnlyList<string> jids)
+        {
+            var query = new USyncQuery().WithLidProtocol().WithContext("background");
+            foreach (var jid in jids)
+            {
+                if (IsLidUser(jid))
+                {
+                    Logger.Warn("LID user found in LID fetch call");
+                    continue;
+                }
+                query.WithUser(new USyncUser().WithId(jid));
+            }
+
+            if (query.Users.Count == 0)
+            {
+                return [];
+            }
+
+            var result = await ExecuteUSyncQueryAsync(query).ConfigureAwait(false);
+            if (result == null)
+            {
+                return [];
+            }
+
+            return result.List.Where(i => !string.IsNullOrEmpty(i.Lid)).Select(i => new Events.LidMapping(i.Id, i.Lid!)).ToList();
         }
 
         public async Task<byte[]> NextMessage(byte[] bytes)
@@ -1087,7 +1162,7 @@ namespace BaileysCSharp.Core.Socket
 
         private void InitStores()
         {
-            Repository = SocketConfig.MakeSignalRepository(new AuthenticationState { Creds = Creds, Keys = Keys }, Logger);
+            Repository = SocketConfig.MakeSignalRepository(new AuthenticationState { Creds = Creds, Keys = Keys }, Logger, PnToLidUSyncAsync);
 
         }
         public static T ExecuteWithExceptionUnwrap<T>(Func<T> func) where T : class

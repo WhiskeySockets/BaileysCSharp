@@ -90,49 +90,37 @@ namespace BaileysCSharp.Core.Utils
 
         }
 
-        public static JidWithDevice[] ExtractDeviceJids(BinaryNode result, string myJid, bool excludeZeroDevices)
+        /// <summary>
+        /// Baileys <c>extractDeviceJids</c> over a parsed usync result (device protocol): every device of every user except our own current
+        /// device, optionally without the primary device (0), and only non-primary devices that carry a key index. Hosted (Cloud API)
+        /// devices are skipped as <see cref="JidWithDevice"/> cannot express their domain.
+        /// </summary>
+        public static JidWithDevice[] ExtractDeviceJids(IEnumerable<WAUSync.USyncQueryResultItem> result, string myJid, string? myLid, bool excludeZeroDevices)
         {
-            var me = JidDecode(myJid);
+            var me = JidDecode(myJid)!;
             var myUser = me.User;
-            var myDevice = me.Device;
+            var myDevice = me.Device ?? 0;
+            var myLidUser = JidDecode(myLid)?.User;
 
             var extracted = new List<JidWithDevice>();
-
-            if (result.content is BinaryNode[] resultNodes)
+            foreach (var userResult in result)
             {
-                foreach (var node in resultNodes)
+                var user = JidDecode(userResult.Id)?.User;
+                var deviceList = userResult.Devices?.DeviceList;
+                if (user == null || deviceList == null) continue;
+
+                foreach (var device in deviceList)
                 {
-                    var list = GetBinaryNodeChild(node, "list")?.content as BinaryNode[];
-                    if (list != null)
+                    if (device.IsHosted) continue;
+
+                    if ((!excludeZeroDevices || device.Id != 0) && // zero devices are included unless excluded
+                        ((myUser != user && myLidUser != user) || myDevice != device.Id) && // another user, or another device of us
+                        (device.Id == 0 || device.KeyIndex != 0)) // non-zero devices need a key index, produces a bad request otherwise
                     {
-                        foreach (var item in list)
-                        {
-                            var jidUser = JidDecode(item.attrs["jid"]);
-                            var user = jidUser.User;
-                            var devicesNode = GetBinaryNodeChild(item, "devices");
-                            var deviceListNode = GetBinaryNodeChild(devicesNode, "device-list")?.content as BinaryNode[];
-                            if (deviceListNode != null)
-                            {
-                                foreach (var deviceNode in deviceListNode)
-                                {
-                                    var tag = deviceNode.tag;
-                                    var device = Convert.ToUInt32(deviceNode.attrs["id"]);
-
-
-                                    if (tag == "device" && // ensure the "device" tag
-                                        (!excludeZeroDevices || device != 0) && // if zero devices are not-excluded, or device is non zero
-                                        (myUser != user || myDevice != device) && // either different user or if me user, not this device
-                                        (device == 0 || !string.IsNullOrEmpty(deviceNode.getattr("key-index")))) // ensure that "key-index" is specified for "non-zero" devices, produces a bad req otherwise
-                                    {
-                                        extracted.Add(new JidWithDevice() { User = user, Device = device });
-                                    }
-                                }
-                            }
-                        }
+                        extracted.Add(new JidWithDevice() { User = user, Device = device.Id });
                     }
                 }
             }
-
 
             return extracted.ToArray();
         }

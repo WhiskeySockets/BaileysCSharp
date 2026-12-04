@@ -1,16 +1,18 @@
 using BaileysCSharp.Core.WABinary;
-using LiteDB;
-using Proto;
-using System.Collections;
 using static BaileysCSharp.Core.Utils.GenericUtils;
 
 namespace BaileysCSharp.Core.Types.Chats
 {
-
     public class OnWhatsAppResult
     {
         public bool Exists { get; set; }
         public string Jid { get; set; }
+
+        public OnWhatsAppResult(string jid, bool exists)
+        {
+            Jid = jid;
+            Exists = exists;
+        }
 
         public OnWhatsAppResult(BinaryNode node)
         {

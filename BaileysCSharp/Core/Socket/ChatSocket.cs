@@ -7,6 +7,7 @@ using BaileysCSharp.Core.Types.Messages;
 using BaileysCSharp.Core.Utils;
 using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
+using BaileysCSharp.Core.WAUSync;
 using Proto;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
@@ -192,7 +193,7 @@ namespace BaileysCSharp.Core.Socket
 
             var t2 = Task.Run(async () =>
             {
-                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV, Logger);
+                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV, Logger, Repository);
             });
             await Task.WhenAll(t1, t2);
             if (historyMsg?.HasProgress ?? false)
@@ -517,105 +518,88 @@ namespace BaileysCSharp.Core.Socket
             });
         }
 
-        public async Task<BinaryNode[]> InteractiveQuery(BinaryNode[] userNodes, BinaryNode queryNode)
-        {
-            var result = await Query(new BinaryNode()
-            {
-                tag = "iq",
-                attrs =
-                {
-                    {"to",S_WHATSAPP_NET },
-                    {"type","get" },
-                    {"xmlns","usync" }
-                },
-                content = new BinaryNode[]
-                    {
-                    new BinaryNode()
-                    {
-                        tag = "usync",
-                        attrs =
-                        {
-                            {"sid",GenerateMessageTag() },
-                            {"mode","query" },
-                            {"last","true" },
-                            {"index","0" },
-                            {"context","interactive" }
-                        },
-                        content = new BinaryNode[]
-                        {
-                            new BinaryNode()
-                            {
-                                tag = "query",
-                                content = new BinaryNode[]{queryNode}
-                            },
-                            new BinaryNode()
-                            {
-                                tag = "list",
-                                content = userNodes
-                            }
-                        }
-                    }
-                    }
-            });
-
-            var usyncNode = GetBinaryNodeChild(result, "usync");
-            var listNode = GetBinaryNodeChild(usyncNode, "list");
-            var users = GetBinaryNodeChildren(listNode, "user");
-            return users;
-        }
-
+        /// <summary>
+        /// Baileys <c>onWhatsApp</c> (usync <c>contact</c> protocol): which of the given phone numbers / jids are on WhatsApp.
+        /// LIDs are not supported and skipped with a warning.
+        /// </summary>
         public async Task<OnWhatsAppResult[]> OnWhatsApp(params string[] jids)
         {
-            var query = new BinaryNode()
+            var query = new USyncQuery();
+            var contactEnabled = false;
+            foreach (var jid in jids)
             {
-                tag = "contact",
-                attrs = { }
-            };
-            var list = jids.Select(x => new BinaryNode()
-            {
-                tag = "user",
-                attrs = { },
-                content = new BinaryNode[]
+                if (JidUtils.IsLidUser(jid))
                 {
-                    new BinaryNode()
-                    {
-                        tag = "contact",
-                        attrs = {},
-                        // insures only 1 + is there
-                        content = Encoding.UTF8.GetBytes( $"+{x.Replace("+","")}")
-                    }
+                    Logger.Warn("LIDs are not supported with onWhatsApp");
+                    continue;
                 }
-            }).ToArray();
 
-            var result = await InteractiveQuery(list, query);
+                if (!contactEnabled)
+                {
+                    contactEnabled = true;
+                    query.WithContactProtocol();
+                }
 
-            return result.Select(x => new OnWhatsAppResult(x)).ToArray();
+                // ensures only one '+' and no server / device part
+                var phone = $"+{jid.Replace("+", "").Split('@')[0].Split(':')[0]}";
+                query.WithUser(new USyncUser().WithPhone(phone));
+            }
+
+            if (query.Users.Count == 0)
+            {
+                return [];
+            }
+
+            var result = await ExecuteUSyncQueryAsync(query).ConfigureAwait(false);
+            if (result == null)
+            {
+                return [];
+            }
+
+            return result.List.Where(x => x.Contact != null).Select(x => new OnWhatsAppResult(x.Id, x.Contact!.Value)).ToArray();
         }
 
+        /// <summary>Baileys <c>fetchStatus</c> (usync <c>status</c> protocol) for several users: one item per user, see <see cref="USyncQueryResultItem.Status"/>.</summary>
+        public async Task<IReadOnlyList<USyncQueryResultItem>> FetchStatuses(params string[] jids)
+        {
+            var query = new USyncQuery().WithStatusProtocol();
+            foreach (var jid in jids)
+            {
+                query.WithUser(new USyncUser().WithId(jid));
+            }
+
+            var result = await ExecuteUSyncQueryAsync(query).ConfigureAwait(false);
+            return result?.List ?? [];
+        }
+
+        /// <summary>Status (about) of one user; an empty result when the user is unknown or hides it.</summary>
         public async Task<StatusResult> FetchStatus(string jid)
         {
-            var results = await InteractiveQuery(
-                [new BinaryNode()
-                {
-                    tag = "user",
-                    attrs = { {"jid",jid} }
-                }
-                ], new BinaryNode()
-                {
-                    tag = "status",
-                    attrs = { }
-                });
-            if (results.Length > 0)
+            var results = await FetchStatuses(jid).ConfigureAwait(false);
+            var status = results.FirstOrDefault()?.Status;
+            if (status == null)
             {
-                var result = results[0];
-                var status = GetBinaryNodeChild(result, "status");
-                return new StatusResult()
-                {
-                    SetAt = Convert.ToUInt64(status.getattr("t") ?? "0"),
-                    Status = Encoding.UTF8.GetString(status.ToByteArray())
-                };
+                return new StatusResult();
             }
-            return new StatusResult();
+
+            return new StatusResult()
+            {
+                SetAt = (ulong)Math.Max(0, status.SetAt.ToUnixTimeSeconds()),
+                Status = status.Status ?? ""
+            };
+        }
+
+        /// <summary>Baileys <c>fetchDisappearingDuration</c> (usync <c>disappearing_mode</c> protocol): the default disappearing duration of each user.</summary>
+        public async Task<IReadOnlyList<USyncQueryResultItem>> FetchDisappearingDuration(params string[] jids)
+        {
+            var query = new USyncQuery().WithDisappearingModeProtocol();
+            foreach (var jid in jids)
+            {
+                query.WithUser(new USyncUser().WithId(jid));
+            }
+
+            var result = await ExecuteUSyncQueryAsync(query).ConfigureAwait(false);
+            return result?.List ?? [];
         }
 
         //TODO updateProfilePicture

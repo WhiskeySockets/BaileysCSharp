@@ -51,7 +51,7 @@ namespace BaileysCSharp.Tests.Utils
             Assert.That(JidUtils.JidDecode(input!), Is.Null);
         }
 
-        [Test, Ignore("Known bug: JidDecode does not split the legacy '_agent' suffix (Baileys: 'user_agent:device@server' -> user='user'); it returns user='1234_1'.")]
+        [Test]
         public void JidDecode_AgentSuffix()
         {
             Assert.That(JidUtils.JidDecode("1234_1:5@s.whatsapp.net")!.User, Is.EqualTo("1234"));
@@ -80,10 +80,39 @@ namespace BaileysCSharp.Tests.Utils
             Assert.That(JidUtils.JidNormalizedUser(input), Is.EqualTo(expected));
         }
 
-        [Test, Ignore("Known bug: JidNormalizedUser does not map the legacy 'c.us' server to 's.whatsapp.net' (Baileys does).")]
+        [Test]
         public void JidNormalizedUser_LegacyCUs()
         {
             Assert.That(JidUtils.JidNormalizedUser("123@c.us"), Is.EqualTo("123@s.whatsapp.net"));
+        }
+
+        [TestCase("1@s.whatsapp.net", 0)]
+        [TestCase("1@lid", 1)]
+        [TestCase("1:99@hosted", 128)]
+        [TestCase("1:99@hosted.lid", 129)]
+        [TestCase("1_5:2@s.whatsapp.net", 5)]
+        public void JidDecode_DomainType(string jid, int expected)
+        {
+            Assert.That(JidUtils.JidDecode(jid)!.DomainType, Is.EqualTo(expected));
+        }
+
+        [Test]
+        public void HostedAndPnPredicates()
+        {
+            Assert.That(JidUtils.IsPnUser("1@s.whatsapp.net"), Is.True);
+            Assert.That(JidUtils.IsPnUser("1@lid"), Is.False);
+            Assert.That(JidUtils.IsPnUser(null), Is.False);
+            Assert.That(JidUtils.IsHostedPnUser("1:99@hosted"), Is.True);
+            Assert.That(JidUtils.IsHostedPnUser("1:99@hosted.lid"), Is.False);
+            Assert.That(JidUtils.IsHostedLidUser("1:99@hosted.lid"), Is.True);
+            Assert.That(JidUtils.IsHostedLidUser("1@lid"), Is.False);
+        }
+
+        [Test]
+        public void TransferDevice_CopiesTheDeviceOntoTheTargetUser()
+        {
+            Assert.That(JidUtils.TransferDevice("27123:7@s.whatsapp.net", "9001@lid"), Is.EqualTo("9001:7@lid"));
+            Assert.That(JidUtils.TransferDevice("27123@s.whatsapp.net", "9001:3@lid"), Is.EqualTo("9001@lid"));
         }
 
         [Test]

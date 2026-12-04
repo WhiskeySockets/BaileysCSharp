@@ -5,10 +5,14 @@ using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Signal.Group;
 using BaileysCSharp.Core.Signal.LibSignal;
 using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Utils;
 using static BaileysCSharp.Core.Utils.JidUtils;
 
 namespace BaileysCSharp.Core.Signal
 {
+    /// <summary>Result of <see cref="SignalRepository.MigrateSessionAsync"/>: migrated sessions, skipped (no open session) and total candidates.</summary>
+    public readonly record struct MigrateSessionResult(int Migrated, int Skipped, int Total);
+
     /// <summary>
     /// Socket-facing Signal operations (Baileys <c>makeLibSignalRepository</c>). Like Baileys, every encrypt/decrypt/session
     /// operation runs in a key-store transaction keyed by the peer jid (or the group), so the keys it touches are written
@@ -16,16 +20,114 @@ namespace BaileysCSharp.Core.Signal
     /// </summary>
     public class SignalRepository : IDisposable
     {
-        public void Dispose() {}
+        public void Dispose()
+        {
+            _migratedSessions.Clear();
+            LidMapping.Dispose();
+        }
+
         public SignalStorage Storage { get; set; }
 
+        /// <summary>PN to LID mapping (Baileys <c>lidMapping</c>); the storage layer resolves PN session addresses through it.</summary>
+        public LidMappingStore LidMapping { get; }
+
+        private readonly ILogger _logger;
+        // devices ("user.device") whose PN session was already moved to the LID address (Baileys migratedSessionCache)
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _migratedSessions = new();
+
         /// <param name="auth">Creds and key store. When the store has no transaction capability it is wrapped in a <see cref="TransactionalSignalKeyStore"/>.</param>
-        public SignalRepository(AuthenticationState auth, ISignalKeySource? keySource = null, ILogger? logger = null)
+        /// <param name="pnToLid">USync fallback of the LID mapping store for PNs without a known LID.</param>
+        public SignalRepository(AuthenticationState auth, ISignalKeySource? keySource = null, ILogger? logger = null,
+            Func<IReadOnlyList<string>, Task<IReadOnlyList<Events.LidMapping>?>>? pnToLid = null, TimeProvider? timeProvider = null)
         {
             Auth = auth;
+            _logger = logger ?? new DefaultLogger();
             Keys = auth.Keys as ISignalKeyStoreWithTransaction
-                   ?? new TransactionalSignalKeyStore(auth.Keys, logger ?? new DefaultLogger());
-            Storage = new SignalStorage(new AuthenticationState { Creds = auth.Creds, Keys = Keys }, keySource) { Logger = logger };
+                   ?? new TransactionalSignalKeyStore(auth.Keys, _logger);
+            LidMapping = new LidMappingStore(Keys, _logger, pnToLid, timeProvider);
+            Storage = new SignalStorage(new AuthenticationState { Creds = auth.Creds, Keys = Keys }, keySource) { Logger = logger, LidMapping = LidMapping };
+        }
+
+        /// <summary>
+        /// Baileys <c>migrateSession</c>: moves the open PN sessions of all known devices of <paramref name="fromJid"/>'s user (the
+        /// <c>device-list</c> key plus the device of <paramref name="fromJid"/>) to the LID address of <paramref name="toJid"/>, keeping each
+        /// device. Idempotent; nothing happens when there is no stored device list or no session. Only PN to LID is supported.
+        /// </summary>
+        public async Task<MigrateSessionResult> MigrateSessionAsync(string fromJid, string toJid)
+        {
+            if (string.IsNullOrEmpty(fromJid) || (!JidUtils.IsLidUser(toJid) && !JidUtils.IsHostedLidUser(toJid)))
+                return new MigrateSessionResult(0, 0, 0);
+
+            if (!JidUtils.IsPnUser(fromJid) && !JidUtils.IsHostedPnUser(fromJid))
+                return new MigrateSessionResult(0, 0, 1);
+
+            var from = JidUtils.JidDecode(fromJid)!;
+            var user = from.User;
+            _logger.Debug(new { fromJid }, "bulk device migration - loading all user devices");
+
+            var userDevices = await Keys.GetOneAsync(SignalKeyTypes.DeviceList, user).ConfigureAwait(false);
+            if (userDevices == null)
+                return new MigrateSessionResult(0, 0, 0);
+
+            var devices = userDevices.ToList();
+            var fromDeviceStr = (from.Device ?? 0).ToString();
+            if (!devices.Contains(fromDeviceStr))
+                devices.Add(fromDeviceStr);
+
+            var uncached = devices.Where(d => !_migratedSessions.ContainsKey($"{user}.{d}")).ToList();
+            var sessionIds = uncached.Select(d => $"{user}.{d}").ToList();
+            var existing = await Keys.GetAsync(SignalKeyTypes.Session, sessionIds).ConfigureAwait(false);
+
+            var deviceJids = new List<string>();
+            foreach (var device in uncached)
+            {
+                if (!existing.ContainsKey($"{user}.{device}")) continue;
+                if (!int.TryParse(device, out var deviceNum)) continue;
+
+                var jid = deviceNum == 0 ? $"{user}@s.whatsapp.net" : $"{user}:{deviceNum}@s.whatsapp.net";
+                if (deviceNum == 99) jid = $"{user}:99@hosted";
+                deviceJids.Add(jid);
+            }
+
+            _logger.Debug(new { fromJid, totalDevices = devices.Count, devicesWithSessions = deviceJids.Count, devices = deviceJids },
+                "bulk device migration complete - all user devices processed");
+
+            var toUser = JidUtils.JidDecode(toJid)?.User;
+            return await Keys.TransactionAsync(async () =>
+            {
+                var ops = deviceJids.Select(jid =>
+                {
+                    var lidWithDevice = JidUtils.TransferDevice(jid, toJid);
+                    return (PnUser: user, DeviceId: JidUtils.JidDecode(jid)!.Device ?? 0,
+                        FromAddr: new ProtocolAddress(jid).ToString(), ToAddr: new ProtocolAddress(lidWithDevice).ToString());
+                }).ToList();
+
+                var pnSessions = await Keys.GetAsync(SignalKeyTypes.Session, ops.Select(o => o.FromAddr).Distinct().ToList()).ConfigureAwait(false);
+
+                var updates = new SignalDataSet();
+                var migrated = 0;
+                var migratedOps = new List<(string PnUser, uint DeviceId, string FromAddr, string ToAddr)>();
+                foreach (var op in ops)
+                {
+                    if (pnSessions.TryGetValue(op.FromAddr, out var session) && session.HaveOpenSession())
+                    {
+                        updates.Set(SignalKeyTypes.Session, op.ToAddr, session);
+                        updates.Set(SignalKeyTypes.Session, op.FromAddr, null);
+                        migrated++;
+                        migratedOps.Add(op);
+                    }
+                }
+
+                if (!updates.IsEmpty)
+                {
+                    await Keys.SetAsync(updates).ConfigureAwait(false);
+                    _logger.Debug(new { migratedSessions = migrated }, "bulk session migration complete");
+                    foreach (var op in migratedOps)
+                        _migratedSessions[$"{op.PnUser}.{op.DeviceId}"] = true;
+                }
+
+                return new MigrateSessionResult(migrated, ops.Count - migrated, ops.Count);
+            }, $"migrate-{deviceJids.Count}-sessions-{toUser}").ConfigureAwait(false);
         }
         public AuthenticationState Auth { get; }
 
@@ -104,7 +206,11 @@ namespace BaileysCSharp.Core.Signal
         /// <summary>Deletes the stored session with <paramref name="jid"/> so the next send/retry builds a fresh one.</summary>
         public Task DeleteSessionAsync(string jid)
         {
-            return Keys.SetOneAsync(SignalKeyTypes.Session, new ProtocolAddress(jid).ToString(), null).AsTask();
+            // like Baileys the exact address is deleted (no LID resolution); a session still under the pre-Baileys naming goes with it
+            var id = new ProtocolAddress(jid).ToString();
+            var set = new SignalDataSet().Set(SignalKeyTypes.Session, id, null);
+            if (SignalStorage.LegacyAddressId(id) is { } legacy) set.Set(SignalKeyTypes.Session, legacy, null);
+            return Keys.SetAsync(set).AsTask();
         }
 
         internal Task InjectE2ESessionAsync(string jid, E2ESession session)

@@ -846,6 +846,46 @@ namespace BaileysCSharp.Core.Socket
             await SendMessageAckAsync(node).ConfigureAwait(false);
         }
 
+        /// <summary>
+        /// Baileys <c>handleMessage</c> (messages-recv.ts): when the stanza named the other address of the sender (<c>RemoteJidAlt</c> /
+        /// <c>ParticipantAlt</c>) store the PN to LID pair if it was not known and move the PN sessions to the LID address.
+        /// </summary>
+        internal async Task StoreAltMappingFromKeyAsync(MessageKey key)
+        {
+            var alt = !string.IsNullOrEmpty(key.ParticipantAlt) ? key.ParticipantAlt : key.RemoteJidAlt;
+            if (string.IsNullOrEmpty(alt))
+            {
+                return;
+            }
+
+            var primaryJid = !string.IsNullOrEmpty(key.Participant) ? key.Participant : key.RemoteJid;
+            if (string.IsNullOrEmpty(primaryJid))
+            {
+                return;
+            }
+
+            try
+            {
+                if (JidUtils.JidDecode(alt)?.Server == "lid")
+                {
+                    if (await Repository.LidMapping.GetPnForLidAsync(alt).ConfigureAwait(false) == null)
+                    {
+                        await Repository.LidMapping.StoreLidPnMappingsAsync([new LidMapping(primaryJid, alt)]).ConfigureAwait(false);
+                        await Repository.MigrateSessionAsync(primaryJid, alt).ConfigureAwait(false);
+                    }
+                }
+                else
+                {
+                    await Repository.LidMapping.StoreLidPnMappingsAsync([new LidMapping(alt, primaryJid)]).ConfigureAwait(false);
+                    await Repository.MigrateSessionAsync(alt, primaryJid).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.Warn(new { ex.Message, alt, primaryJid }, "failed to store LID mapping from message key");
+            }
+        }
+
         private async Task HandleMessage(BinaryNode node)
         {
             var encNode = GetBinaryNodeChild(node, "enc");
@@ -862,6 +902,8 @@ namespace BaileysCSharp.Core.Socket
             try
             {
                 var msg = MessageDecoder.DecryptMessageNode(node, Creds.Me.ID, Creds.Me.LID, Repository, Logger);
+
+                await StoreAltMappingFromKeyAsync(msg.Msg.Key).ConfigureAwait(false);
 
                 if (msg.Msg.Message?.ProtocolMessage?.Type == Message.Types.ProtocolMessage.Types.Type.SharePhoneNumber)
                 {

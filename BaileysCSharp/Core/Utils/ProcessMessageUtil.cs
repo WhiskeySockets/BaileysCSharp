@@ -1,6 +1,7 @@
 ﻿using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Events;
+using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Store;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Types.Groups;
@@ -47,7 +48,7 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, DefaultLogger? logger = null)
+        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, DefaultLogger? logger = null, SignalRepository? repository = null)
         {
             var meId = creds.Me.ID;
             var chat = new ChatModel()
@@ -99,8 +100,18 @@ namespace BaileysCSharp.Core.Utils
                                 var data = await HistoryUtil.DownloadAndProcessHistorySyncNotification(histNotification, logger);
                                 if (data.LidPnMappings?.Count > 0)
                                 {
-                                    // TODO(M5): store through the LID mapping store (Baileys lidMapping.storeLIDPNMappings)
-                                    logger?.Debug(new { count = data.LidPnMappings.Count }, "LID-PN mappings from history sync");
+                                    logger?.Debug(new { count = data.LidPnMappings.Count }, "processing LID-PN mappings from history sync");
+                                    if (repository != null)
+                                    {
+                                        try
+                                        {
+                                            await repository.LidMapping.StoreLidPnMappingsAsync(data.LidPnMappings).ConfigureAwait(false);
+                                        }
+                                        catch (Exception ex)
+                                        {
+                                            logger?.Warn(new { ex.Message }, "failed to store LID-PN mappings from history sync");
+                                        }
+                                    }
                                 }
                                 data.IsLatest = histNotification.SyncType != Message.Types.HistorySyncType.OnDemand && isLatest;
                                 data.ChunkOrder = histNotification.HasChunkOrder ? histNotification.ChunkOrder : null;
@@ -153,6 +164,30 @@ namespace BaileysCSharp.Core.Utils
                         break;
                     case Message.Types.ProtocolMessage.Types.Type.MessageEdit:
                         var editedResponse = protocolMsg.EditedMessage;
+                        break;
+                    case Message.Types.ProtocolMessage.Types.Type.LidMigrationMappingSync:
+                        {
+                            var payload = LIDMigrationMappingSyncPayload.Parser.ParseFrom(protocolMsg.LidMigrationMappingSyncMessage.EncodedMappingPayload);
+                            logger?.Debug(new { count = payload.PnToLidMappings.Count, payload.ChatDbMigrationTimestamp }, "got lid mappings and chat db migration timestamp");
+                            var pairs = payload.PnToLidMappings
+                                .Select(m => new LidMapping($"{m.Pn}@s.whatsapp.net", $"{(m.LatestLid != 0 ? m.LatestLid : m.AssignedLid)}@lid"))
+                                .ToList();
+                            if (repository != null && pairs.Count > 0)
+                            {
+                                try
+                                {
+                                    await repository.LidMapping.StoreLidPnMappingsAsync(pairs).ConfigureAwait(false);
+                                    foreach (var pair in pairs)
+                                    {
+                                        await repository.MigrateSessionAsync(pair.Pn, pair.Lid).ConfigureAwait(false);
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    logger?.Warn(new { ex.Message }, "failed to store LID migration mappings");
+                                }
+                            }
+                        }
                         break;
                             
 
