@@ -64,37 +64,12 @@ namespace BaileysCSharp.Core.Store
                 binding?.Dispose();
                 EV = ev;
 
-                ev.MessageHistory.Set += MessageHistory_Set;
-                ev.Connection.Update += Connection_Update;
-                ev.Contacts.Update += Contacts_Update;
-                ev.Contacts.Upsert += Contacts_Upsert;
-                ev.Message.Upsert += Message_Upsert;
-                ev.Message.Update += Message_Update;
-                ev.Message.Delete += Message_Delete;
-                ev.Receipt.Upsert += Receipt_Upsert;
-                ev.Chats.Upsert += Chats_Upsert;
-                ev.Chats.Update += Chats_Update;
-                ev.Chats.Delete += Chats_Delete;
-                ev.Group.Update += Group_Update;
-                ev.Group.Upsert += Group_Upsert;
-                ev.GroupParticipant.Update += GroupParticipant_Update;
+                // one batch subscription: a consolidated flush is applied in Baileys' event order, one callback per flush
+                var processing = ev.Process(HandleBatch, new SubscriptionOptions(Name: "LiteDbStore"));
 
                 var current = binding = new Subscription(() =>
                 {
-                    ev.MessageHistory.Set -= MessageHistory_Set;
-                    ev.Connection.Update -= Connection_Update;
-                    ev.Contacts.Update -= Contacts_Update;
-                    ev.Contacts.Upsert -= Contacts_Upsert;
-                    ev.Message.Upsert -= Message_Upsert;
-                    ev.Message.Update -= Message_Update;
-                    ev.Message.Delete -= Message_Delete;
-                    ev.Receipt.Upsert -= Receipt_Upsert;
-                    ev.Chats.Upsert -= Chats_Upsert;
-                    ev.Chats.Update -= Chats_Update;
-                    ev.Chats.Delete -= Chats_Delete;
-                    ev.Group.Update -= Group_Update;
-                    ev.Group.Upsert -= Group_Upsert;
-                    ev.GroupParticipant.Update -= GroupParticipant_Update;
+                    processing.Dispose();
                     lock (locker) { if (ReferenceEquals(EV, ev)) EV = null; }
                 });
                 return current;
@@ -110,6 +85,29 @@ namespace BaileysCSharp.Core.Store
         public void Destroy()
         {
             database.Dispose();
+        }
+
+        private void HandleBatch(EventBatch batch)
+        {
+            // the order of a consolidated batch (history, chats, messages, contacts, groups) is the order Baileys applies it in
+            if (batch.ConnectionUpdate is { } connection) Connection_Update(connection);
+            if (batch.MessagingHistorySet is { } history) MessageHistory_Set(null, new[] { history });
+            if (batch.ChatsUpsert is { Count: > 0 } chatUpserts) Chats_Upsert(null, chatUpserts.ToArray());
+            if (batch.ChatsUpdate is { Count: > 0 } chatUpdates) Chats_Update(null, chatUpdates.ToArray());
+            if (batch.ChatsDelete is { Count: > 0 } chatDeletes) Chats_Delete(null, chatDeletes.Select(id => new ChatModel { ID = id }).ToArray());
+            if (batch.MessagesUpsert is { } upserted) Message_Upsert(null, upserted);
+            if (batch.MessagesUpdate is { } messageUpdates)
+            {
+                var full = messageUpdates.Where(x => x.Snapshot != null).Select(x => x.Snapshot!).ToArray();
+                if (full.Length > 0) Message_Update(null, full);
+            }
+            if (batch.MessagesDelete is MessagesDeleteKeys deleted && deleted.Keys.Count > 0)
+                Message_Delete(null, deleted.Keys.Select(key => new WebMessageInfo { Key = key }).ToArray());
+            if (batch.ContactsUpsert is { Count: > 0 } contactUpserts) Contacts_Upsert(null, contactUpserts.ToArray());
+            if (batch.ContactsUpdate is { Count: > 0 } contactUpdates) Contacts_Update(null, contactUpdates.ToArray());
+            if (batch.Get(BaileysEvents.GroupsUpsert) is { } groupUpserts) foreach (var group in groupUpserts) Group_Upsert(null, group);
+            if (batch.GroupsUpdate is { } groupUpdates) foreach (var group in groupUpdates) Group_Update(null, group);
+            if (batch.Get(BaileysEvents.GroupParticipantsUpdate) is { } participant) GroupParticipant_Update(null, participant);
         }
 
         private void GroupParticipant_Update(object? sender, GroupParticipantUpdateModel e)
@@ -371,14 +369,9 @@ namespace BaileysCSharp.Core.Store
 
         }
 
-        private void Connection_Update(object? sender, ConnectionState e)
+        private void Connection_Update(ConnectionUpdate e)
         {
-            State.Connection = e.Connection;
-            State.QR = e.QR;
-            State.LastDisconnect = e.LastDisconnect;
-            State.IsOnline = e.IsOnline;
-            State.ReceivedPendingNotifications = e.ReceivedPendingNotifications;
-            State.IsNewLogin = e.IsNewLogin;
+            e.ApplyTo(State);
         }
 
         private void MessageHistory_Set(object? sender, MessageHistoryModel[] e)

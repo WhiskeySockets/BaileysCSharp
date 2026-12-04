@@ -38,6 +38,7 @@ namespace BaileysCSharp.Core.Socket
         private int connectStarted;
         private int disposed;
         private readonly TaskCompletionSource endCompleted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private static readonly TimeSpan EventDrainTimeout = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan EndJoinTimeout = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan DisposeWaitTimeout = TimeSpan.FromSeconds(10);
 
@@ -76,6 +77,8 @@ namespace BaileysCSharp.Core.Socket
 
         public DefaultLogger Logger { get; }
         public EventEmitter EV { get; set; }
+        /// <summary>The event emitter through its Baileys-style interface (<c>On</c>, <c>Process</c>, <c>Buffer</c>/<c>Flush</c>, <c>BeginBuffer</c>).</summary>
+        public IEventEmitter Ev => EV;
         public AuthenticationCreds? Creds { get; set; }
         public SocketConfig SocketConfig { get; }
         /// <summary>
@@ -163,7 +166,7 @@ namespace BaileysCSharp.Core.Socket
                 throw new ArgumentNullException(nameof(config));
 
             SocketConfig = config;
-            EV = new EventEmitter(config.Logger);
+            EV = new EventEmitter(config.Logger, config.TimeProvider);
             Creds = config.Auth.Creds;
             Logger = config.Logger;
             Keys = new TransactionalSignalKeyStore(new CacheableSignalKeyStore(config.Auth.Keys, config.Logger), config.Logger);
@@ -219,7 +222,7 @@ namespace BaileysCSharp.Core.Socket
                 Logger.Trace("flushed events for initial buffer");
             }
 
-            EV.Emit(EmitType.Update, new ConnectionState() { ReceivedPendingNotifications = true });
+            EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { ReceivedPendingNotifications = true });
 
             return Task.FromResult(true);
         }
@@ -433,7 +436,7 @@ namespace BaileysCSharp.Core.Socket
                         var @ref = Encoding.UTF8.GetString(refNode.ToByteArray());
                         var qr = string.Join(",", @ref, noiseKeyB64, identityKeyB64, advB64);
 
-                        EV.Emit(EmitType.Update, new ConnectionState() { QR = qr });
+                        EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Qr = qr });
                     }
                     else
                     {
@@ -467,7 +470,7 @@ namespace BaileysCSharp.Core.Socket
 
                 EV.Emit(EmitType.Update, Creds);
 
-                EV.Emit(EmitType.Update, new ConnectionState() { QR = null, IsNewLogin = true });
+                EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Qr = null, IsNewLogin = true });
 
                 await SendNodeAsync(reply).ConfigureAwait(false);
             }
@@ -488,7 +491,7 @@ namespace BaileysCSharp.Core.Socket
                 await SendPassiveIq("active").ConfigureAwait(false);
 
                 Logger.Info("opened connection to WA");
-                EV.Emit(EmitType.Update, new ConnectionState() { Connection = WAConnectionState.Open });
+                EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Connection = WAConnectionState.Open });
             }
             catch (Exception err)
             {
@@ -942,7 +945,7 @@ namespace BaileysCSharp.Core.Socket
                 EV.Buffer();
                 DidStartBuffer = true;
             }
-            EV.Emit(EmitType.Upsert, new ConnectionState() { Connection = WAConnectionState.Connecting, ReceivedPendingNotifications = false, QR = null });
+            EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Connection = WAConnectionState.Connecting, ReceivedPendingNotifications = false, Qr = null });
         }
 
         private NoiseHandler MakeNoiseHandler()
@@ -1009,7 +1012,7 @@ namespace BaileysCSharp.Core.Socket
                 try
                 {
                     // release events that are still buffered so the app sees them before the close
-                    EV.Flush(true);
+                    EV.Flush();
                 }
                 catch (Exception ex)
                 {
@@ -1018,7 +1021,7 @@ namespace BaileysCSharp.Core.Socket
 
                 try
                 {
-                    EV.Emit(EmitType.Update, new ConnectionState()
+                    EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate()
                     {
                         Connection = WAConnectionState.Close,
                         LastDisconnect = new LastDisconnect()
@@ -1027,6 +1030,9 @@ namespace BaileysCSharp.Core.Socket
                             Error = error
                         }
                     });
+
+                    // subscribers run asynchronously: the app has seen the close once this completes (bounded, so a stuck handler cannot hang the end)
+                    await EV.WaitForIdleAsync().WaitAsync(EventDrainTimeout).ConfigureAwait(false);
                 }
                 catch (Exception ex)
                 {

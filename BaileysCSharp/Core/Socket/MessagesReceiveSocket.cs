@@ -28,7 +28,7 @@ namespace BaileysCSharp.Core.Socket
             if (disposing)
             {
                 nodeMutex.Dispose();
-                EV.Connection.Update -= Connection_Update;
+                connectionTap?.Dispose();
             }
         }
         //public bool SendActiveReceipts;
@@ -43,10 +43,12 @@ namespace BaileysCSharp.Core.Socket
             events["CB:notification"] = OnNotification;
             events["CB:ack,class:message"] = OnHandleAck;
 
-            EV.Connection.Update += Connection_Update;
+            connectionTap = EV.OnSync(BaileysEvents.ConnectionUpdate, Connection_Update);
         }
 
-        private void Connection_Update(object? sender, ConnectionState e)
+        private IDisposable? connectionTap;
+
+        private void Connection_Update(ConnectionUpdate e)
         {
             if (e.IsOnline.HasValue)
             {
@@ -62,7 +64,8 @@ namespace BaileysCSharp.Core.Socket
             // Baileys processNodeWithBuffer: buffer, run, flush (also on error), strictly one node at a time
             return await nodeMutex.RunAsync(async () =>
             {
-                EV.Buffer();
+                // a ref-counted scope: the last hold released flushes, so this never flushes the login buffer (Buffer() hold) early
+                using var scope = EV.BeginBuffer();
                 try
                 {
                     await action(node).ConfigureAwait(false);
@@ -70,10 +73,6 @@ namespace BaileysCSharp.Core.Socket
                 catch (Exception ex)
                 {
                     OnUnexpectedError(ex, identifier);
-                }
-                finally
-                {
-                    EV.Flush();
                 }
 
                 return true;

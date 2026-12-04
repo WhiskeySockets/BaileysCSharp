@@ -1,27 +1,31 @@
-﻿using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using Proto;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-    public class AuthEventStore : DataEventStore<AuthenticationCreds>
+    [Obsolete("Use socket.Ev.On(BaileysEvents.CredsUpdate, ...) or socket.Ev.Process")]
+    public class AuthEventStore : LegacyEventStore
     {
-        public AuthEventStore() : base(false)
+        internal AuthEventStore(EventEmitter owner) : base(owner)
         {
         }
 
-        public event EventHandler<AuthenticationCreds> Update;
-
-        public override void Execute(EmitType value, AuthenticationCreds[] args)
+        private EventHandler<AuthenticationCreds>? update;
+        public event EventHandler<AuthenticationCreds> Update
         {
-            foreach (var item in args)
-            {
-                switch (value)
-                {
-                    case EmitType.Update:
-                        Update?.Invoke(this, item);
-                        break;
-                }
-            }
+            add { update += value; EnsureSubscribed(); }
+            remove { update -= value; }
+        }
+
+        protected override void Handle(EventBatch batch)
+        {
+            var item = batch.CredsUpdate;
+            if (item != null) Raise(update, item.Creds);
         }
     }
-
 }

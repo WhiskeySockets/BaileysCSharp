@@ -1,3 +1,4 @@
+using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Logging;
@@ -162,7 +163,7 @@ namespace BaileysCSharp.Tests.Socket
             var received = new ConcurrentQueue<WASocket>();
             h.Supervisor.SocketCreated += socket =>
             {
-                socket.EV.Connection.Update += (_, s) => { if (s.Connection == Core.Types.WAConnectionState.Close) received.Enqueue(socket); };
+                socket.Ev.On(BaileysEvents.ConnectionUpdate, s => { if (s.Connection == Core.Types.WAConnectionState.Close) received.Enqueue(socket); });
                 return Task.CompletedTask;
             };
             var run = h.Supervisor.RunAsync(h.Cts.Token);

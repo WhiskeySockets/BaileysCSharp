@@ -1,27 +1,27 @@
-﻿using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using Proto;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-    public class PresenceEventStore : DataEventStore<PresenceModel>
+    [Obsolete("Use socket.Ev.On(BaileysEvents.PresenceUpdate, ...) or socket.Ev.Process")]
+    public class PresenceEventStore : LegacyEventStore
     {
-        public PresenceEventStore() : base(false)
+        internal PresenceEventStore(EventEmitter owner) : base(owner)
         {
         }
 
-        public event EventHandler<PresenceModel> Update;
+        private EventHandler<PresenceModel>? update;
+        public event EventHandler<PresenceModel> Update { add { update += value; EnsureSubscribed(); } remove { update -= value; } }
 
-        public override void Execute(EmitType value, PresenceModel[] args)
+        protected override void Handle(EventBatch batch)
         {
-            foreach (var item in args)
-            {
-                switch (value)
-                {
-                    case EmitType.Update:
-                        Update?.Invoke(this, item);
-                        break;
-                }
-            }
+            var item = batch.Get(BaileysEvents.PresenceUpdate);
+            if (item != null) Raise(update, item);
         }
     }
-
 }

@@ -1,33 +1,29 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using Proto;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-    public class ContactsEventStore : DataEventStore<ContactModel>
+    [Obsolete("Use socket.Ev.On(BaileysEvents.ContactsUpsert/ContactsUpdate, ...) or socket.Ev.Process")]
+    public class ContactsEventStore : LegacyEventStore
     {
-        public ContactsEventStore() : base(true)
+        internal ContactsEventStore(EventEmitter owner) : base(owner)
         {
         }
 
-        public event EventHandler<ContactModel[]> Upsert;
-        public event EventHandler<ContactModel[]> Update;
+        private EventHandler<ContactModel[]>? upsert;
+        private EventHandler<ContactModel[]>? update;
+        public event EventHandler<ContactModel[]> Upsert { add { upsert += value; EnsureSubscribed(); } remove { upsert -= value; } }
+        public event EventHandler<ContactModel[]> Update { add { update += value; EnsureSubscribed(); } remove { update -= value; } }
 
-        public override void Execute(EmitType value, ContactModel[] args)
+        protected override void Handle(EventBatch batch)
         {
-            switch (value)
-            {
-                case EmitType.Upsert:
-                    Upsert?.Invoke(this, args);
-                    break;
-                case EmitType.Update:
-                    Update?.Invoke(this, args);
-                    break;
-            }
+            if (batch.ContactsUpsert is { Count: > 0 } upserts) Raise(upsert, upserts.ToArray());
+            if (batch.ContactsUpdate is { Count: > 0 } updates) Raise(update, updates.ToArray());
         }
     }
-
 }

@@ -29,6 +29,9 @@ namespace BaileysCSharp.Core.Types.Messages
         public MessageEventType Type { get; set; }
         public WebMessageInfo[] Messages { get; set; }
 
+        /// <summary>Set when the messages were received from the phone due to it being unavailable (Baileys <c>requestId</c>).</summary>
+        public string? RequestId { get; set; }
+
         public bool CanMerge(IEventManage eventManage)
         {
             if (eventManage == null)

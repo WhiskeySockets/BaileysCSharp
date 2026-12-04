@@ -1,27 +1,26 @@
-﻿using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using Proto;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-    public class ReactionEventStore : DataEventStore<MessageReactionModel>
+    [Obsolete("Use socket.Ev.On(BaileysEvents.MessagesReaction, ...) or socket.Ev.Process")]
+    public class ReactionEventStore : LegacyEventStore
     {
-        public ReactionEventStore() : base(false)
+        internal ReactionEventStore(EventEmitter owner) : base(owner)
         {
         }
 
-        public event EventHandler<MessageReactionModel> React;
+        private EventHandler<MessageReactionModel>? react;
+        public event EventHandler<MessageReactionModel> React { add { react += value; EnsureSubscribed(); } remove { react -= value; } }
 
-        public override void Execute(EmitType value, MessageReactionModel[] args)
+        protected override void Handle(EventBatch batch)
         {
-            foreach (var item in args)
-            {
-                switch (value)
-                {
-                    case EmitType.Reaction:
-                        React?.Invoke(this, item);
-                        break;
-                }
-            }
+            if (batch.MessagesReaction is { } items) foreach (var item in items) Raise(react, item);
         }
     }
-
 }

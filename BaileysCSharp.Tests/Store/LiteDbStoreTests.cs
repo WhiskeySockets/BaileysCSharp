@@ -28,11 +28,14 @@ namespace BaileysCSharp.Tests.Store
             ev.Buffer();
 
             ev.Emit(EmitType.Upsert, new MessageEventModel(MessageEventType.Notify, Msg("A"), Msg("B")));
-            ev.Flush(true);
+            ev.Flush();
+            await ev.WaitForIdleAsync();
             ev.Emit(EmitType.Upsert, new GroupMetadataModel { ID = "g@g.us", Subject = "one" });
-            ev.Flush(true);
+            ev.Flush();
+            await ev.WaitForIdleAsync();
             ev.Emit(EmitType.Upsert, new GroupMetadataModel { ID = "g@g.us", Subject = "two" });
-            ev.Flush(true);
+            ev.Flush();
+            await ev.WaitForIdleAsync();
 
             Assert.That(await store.GetMessageAsync(new MessageKey { Id = "A" }), Is.Not.Null);
             Assert.That((await store.GetGroupMetadataAsync("g@g.us"))!.Subject, Is.EqualTo("two"), "upsert replaces");
@@ -56,6 +59,7 @@ namespace BaileysCSharp.Tests.Store
 
             state.Creds.Platform = "marker-platform";
             ev.Emit(EmitType.Update, state.Creds);
+            await ev.WaitForIdleAsync();
             await state.DisposeAsync();
 
             Assert.That(File.ReadAllText(fx.PathTo("creds.json")), Does.Contain("marker-platform"));

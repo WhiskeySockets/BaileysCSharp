@@ -1,31 +1,31 @@
-﻿using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using Proto;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-    public class GroupMetaDataEventStore : DataEventStore<GroupMetadataModel>
+    [Obsolete("Use socket.Ev.On(BaileysEvents.GroupsUpsert/GroupsUpdate, ...) or socket.Ev.Process")]
+    public class GroupMetaDataEventStore : LegacyEventStore
     {
-        public GroupMetaDataEventStore() : base(false)
+        internal GroupMetaDataEventStore(EventEmitter owner) : base(owner)
         {
         }
 
-        public event EventHandler<GroupMetadataModel> Update;
-        public event EventHandler<GroupMetadataModel> Upsert;
+        private EventHandler<GroupMetadataModel>? update;
+        private EventHandler<GroupMetadataModel>? upsert;
+        public event EventHandler<GroupMetadataModel> Update { add { update += value; EnsureSubscribed(); } remove { update -= value; } }
+        public event EventHandler<GroupMetadataModel> Upsert { add { upsert += value; EnsureSubscribed(); } remove { upsert -= value; } }
 
-        public override void Execute(EmitType value, GroupMetadataModel[] args)
+        protected override void Handle(EventBatch batch)
         {
-            foreach (var item in args)
-            {
-                switch (value)
-                {
-                    case EmitType.Upsert:
-                        Upsert?.Invoke(this, item);
-                        break;
-                    case EmitType.Update:
-                        Update?.Invoke(this, item);
-                        break;
-                }
-            }
+            var upserts = batch.Get(BaileysEvents.GroupsUpsert);
+            if (upserts != null) foreach (var item in upserts) Raise(upsert, item);
+            var updates = batch.GroupsUpdate;
+            if (updates != null) foreach (var item in updates) Raise(update, item);
         }
     }
-
 }

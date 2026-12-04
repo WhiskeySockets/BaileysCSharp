@@ -29,7 +29,7 @@ namespace BaileysCSharp.Tests.Socket
             public FakeTransport Transport { get; } = new();
             public WASocket Socket { get; }
             public SpyKeyStore Keys { get; } = new();
-            public ConcurrentQueue<ConnectionState> Closes { get; } = new();
+            public ConcurrentQueue<ConnectionUpdate> Closes { get; } = new();
             private readonly SocketConfig _config;
 
             public Fixture()
@@ -42,7 +42,7 @@ namespace BaileysCSharp.Tests.Socket
                     TransportFactory = () => Transport,
                 };
                 Socket = new WASocket(_config);
-                Socket.EV.Connection.Update += (_, s) => { if (s.Connection == WAConnectionState.Close) Closes.Enqueue(s); };
+                Socket.Ev.On(BaileysEvents.ConnectionUpdate, s => { if (s.Connection == WAConnectionState.Close) Closes.Enqueue(s); });
             }
 
             public Task Connect()
@@ -113,7 +113,7 @@ namespace BaileysCSharp.Tests.Socket
             var first = new Boom("first", new BoomData(440));
             await f.Socket.EndAsync(first).WaitAsync(Timeout);
             await f.Socket.EndAsync(new Boom("second", new BoomData(401))).WaitAsync(Timeout);
-            Assert.That(f.Closes.Single().LastDisconnect.Error, Is.SameAs(first));
+            Assert.That(f.Closes.Single().LastDisconnect!.Error, Is.SameAs(first));
         }
 
         [Test]

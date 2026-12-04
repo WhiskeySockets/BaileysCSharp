@@ -1,33 +1,27 @@
-﻿using BaileysCSharp.Core.Types;
-using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using Proto;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-   
-    public class SyncDataEventStore : DataEventStore<SyncState>
+    [Obsolete("Use socket.Ev.On(BaileysEvents.SyncProgress, ...) or socket.Ev.Process")]
+    public class SyncDataEventStore : LegacyEventStore
     {
-        public SyncDataEventStore() : base(false)
+        internal SyncDataEventStore(EventEmitter owner) : base(owner)
         {
         }
 
-        public event EventHandler<SyncState> Update;
+        private EventHandler<SyncState>? update;
+        public event EventHandler<SyncState> Update { add { update += value; EnsureSubscribed(); } remove { update -= value; } }
 
-        public override void Execute(EmitType value, SyncState[] args)
+        protected override void Handle(EventBatch batch)
         {
-            foreach (var item in args)
-            {
-                switch (value)
-                {
-                    case EmitType.Update:
-                        Update?.Invoke(this, item);
-                        break;
-                }
-            }
+            var item = batch.Get(BaileysEvents.SyncProgress);
+            if (item != null) Raise(update, item);
         }
     }
-
 }

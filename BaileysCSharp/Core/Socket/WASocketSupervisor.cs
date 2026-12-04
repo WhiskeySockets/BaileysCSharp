@@ -89,7 +89,7 @@ namespace BaileysCSharp.Core.Socket
                     ConnectionCount++;
 
                     var closed = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
-                    socket.EV.Connection.Update += (_, state) =>
+                    socket.Ev.On(BaileysEvents.ConnectionUpdate, state =>
                     {
                         if (state.Connection == WAConnectionState.Open)
                         {
@@ -99,7 +99,7 @@ namespace BaileysCSharp.Core.Socket
                         {
                             closed.TrySetResult(state.LastDisconnect?.Error);
                         }
-                    };
+                    });
 
                     await RaiseSocketCreatedAsync(socket).ConfigureAwait(false);
 

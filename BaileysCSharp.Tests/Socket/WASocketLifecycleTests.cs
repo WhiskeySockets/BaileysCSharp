@@ -1,3 +1,4 @@
+using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Logging;
@@ -22,7 +23,7 @@ namespace BaileysCSharp.Tests.Socket
             public FakeTransport Transport { get; } = new();
             public FakeTimeProvider Time { get; } = new();
             public WASocket Socket { get; }
-            public ConcurrentQueue<ConnectionState> Closes { get; } = new();
+            public ConcurrentQueue<ConnectionUpdate> Closes { get; } = new();
             private readonly string _session = "lifecycle-" + Guid.NewGuid().ToString("N");
             private readonly SocketConfig _config;
 
@@ -37,7 +38,7 @@ namespace BaileysCSharp.Tests.Socket
                 };
                 if (fakeTime) _config.TimeProvider = Time;
                 Socket = new WASocket(_config);
-                Socket.EV.Connection.Update += (_, s) => { if (s.Connection == WAConnectionState.Close) Closes.Enqueue(s); };
+                Socket.Ev.On(BaileysEvents.ConnectionUpdate, s => { if (s.Connection == WAConnectionState.Close) Closes.Enqueue(s); });
             }
 
             public void WaitForClientHello()
@@ -74,7 +75,7 @@ namespace BaileysCSharp.Tests.Socket
             Assert.That(SpinWait.SpinUntil(() => f.Closes.Count >= 1, Timeout), Is.True);
             await Task.Delay(100);
             Assert.That(f.Closes, Has.Count.EqualTo(1));
-            Assert.That(f.Closes.Single().LastDisconnect.Error, Is.TypeOf<Boom>());
+            Assert.That(f.Closes.Single().LastDisconnect!.Error, Is.TypeOf<Boom>());
 
             // new queries on the closed connection fail immediately
             Assert.ThrowsAsync<Boom>(async () => await f.Socket.Query(new BinaryNode("iq")).WaitAsync(Timeout));

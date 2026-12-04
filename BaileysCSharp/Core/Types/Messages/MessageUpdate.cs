@@ -10,6 +10,12 @@ namespace BaileysCSharp.Core.Types.Messages
         public MessageKey Key { get; set; }
         public MessageUpdateModel Update { get; set; }
 
+        /// <summary>
+        /// C# extension: the complete updated message when the producer has one (legacy <c>EV.Message.Update</c> consumers receive full
+        /// messages). Updates without a snapshot are only delivered to <c>messages.update</c> subscribers.
+        /// </summary>
+        public WebMessageInfo? Snapshot { get; set; }
+
         public static MessageUpdate FromRevoke(WebMessageInfo message, Message.Types.ProtocolMessage protocolMsg)
         {
             var result = new MessageUpdate();

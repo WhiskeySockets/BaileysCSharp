@@ -1,33 +1,32 @@
-﻿using BaileysCSharp.Core.Types.Newsletters;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using Proto;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-    public class NewsletterMetaDataEventStore : DataEventStore<NewsletterMetaData>
+    [Obsolete("Use socket.Ev.On(BaileysEvents.NewsletterMetadataUpsert/Update/Delete, ...) or socket.Ev.Process")]
+    public class NewsletterMetaDataEventStore : LegacyEventStore
     {
-
-        public NewsletterMetaDataEventStore() : base(false)
+        internal NewsletterMetaDataEventStore(EventEmitter owner) : base(owner)
         {
         }
 
-        public event EventHandler<NewsletterMetaData[]> Upsert;
-        public event EventHandler<NewsletterMetaData[]> Update;
-        public event EventHandler<NewsletterMetaData[]> Delete;
+        private EventHandler<NewsletterMetaData[]>? upsert;
+        private EventHandler<NewsletterMetaData[]>? update;
+        private EventHandler<NewsletterMetaData[]>? delete;
+        public event EventHandler<NewsletterMetaData[]> Upsert { add { upsert += value; EnsureSubscribed(); } remove { upsert -= value; } }
+        public event EventHandler<NewsletterMetaData[]> Update { add { update += value; EnsureSubscribed(); } remove { update -= value; } }
+        public event EventHandler<NewsletterMetaData[]> Delete { add { delete += value; EnsureSubscribed(); } remove { delete -= value; } }
 
-        public override void Execute(EmitType value, NewsletterMetaData[] args)
+        protected override void Handle(EventBatch batch)
         {
-            switch (value)
-            {
-                case EmitType.Upsert:
-                    Upsert?.Invoke(this, args);
-                    break;
-                case EmitType.Update:
-                    Update?.Invoke(this, args);
-                    break;
-                case EmitType.Delete:
-                    Delete?.Invoke(this, args);
-                    break;
-            }
+            if (batch.Get(BaileysEvents.NewsletterMetadataUpsert) is { } upserts) Raise(upsert, upserts.ToArray());
+            if (batch.Get(BaileysEvents.NewsletterMetadataUpdate) is { } updates) Raise(update, updates.ToArray());
+            if (batch.Get(BaileysEvents.NewsletterMetadataDelete) is { } deletes) Raise(delete, deletes.ToArray());
         }
     }
-
 }

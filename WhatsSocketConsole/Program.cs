@@ -50,10 +50,10 @@ namespace WhatsSocketConsole
                 socket = socketCreated;
                 authState.AttachTo(socketCreated.EV); // saves creds.json on every creds update
                 store.Bind(socketCreated.EV);
-                socketCreated.EV.Connection.Update += Connection_Update;
-                socketCreated.EV.Message.Upsert += Message_Upsert;
-                socketCreated.EV.MessageHistory.Set += MessageHistory_Set;
-                socketCreated.EV.Presence.Update += Presence_Update;
+                socketCreated.Ev.On(BaileysEvents.ConnectionUpdate, Connection_Update);
+                socketCreated.Ev.On(BaileysEvents.MessagesUpsert, Message_Upsert);
+                socketCreated.Ev.On(BaileysEvents.MessagingHistorySet, MessageHistory_Set);
+                socketCreated.Ev.On(BaileysEvents.PresenceUpdate, Presence_Update);
                 return Task.CompletedTask;
             };
 
@@ -84,20 +84,20 @@ namespace WhatsSocketConsole
             return new WASocket(config);
         }
 
-        private static void Presence_Update(object? sender, PresenceModel e)
+        private static void Presence_Update(PresenceModel e)
         {
             Console.WriteLine(JsonSerializer.Serialize(e));
         }
 
-        private static void MessageHistory_Set(object? sender, MessageHistoryModel[] e)
+        private static void MessageHistory_Set(MessageHistoryModel e)
         {
-            messages.AddRange(e[0].Messages);
+            messages.AddRange(e.Messages);
             var jsons = messages.Select(x => x.ToJson()).ToArray();
             var array = $"[\n{string.Join(",", jsons)}\n]";
             Debug.WriteLine(array);
         }
 
-        private static async void Message_Upsert(object? sender, MessageEventModel e)
+        private static async void Message_Upsert(MessageEventModel e)
         {
             try
             {
@@ -318,7 +318,7 @@ namespace WhatsSocketConsole
             }
         }
 
-        private static async void Connection_Update(object? sender, ConnectionState e)
+        private static async void Connection_Update(ConnectionUpdate e)
         {
             try
             {
@@ -330,14 +330,14 @@ namespace WhatsSocketConsole
             }
         }
 
-        private static async Task HandleConnectionUpdate(ConnectionState e)
+        private static async Task HandleConnectionUpdate(ConnectionUpdate e)
         {
             var connection = e;
             Debug.WriteLine(JsonSerializer.Serialize(connection));
-            if (connection.QR != null)
+            if (connection.Qr != null)
             {
                 QRCodeGenerator QrGenerator = new QRCodeGenerator();
-                QRCodeData QrCodeInfo = QrGenerator.CreateQrCode(connection.QR, QRCodeGenerator.ECCLevel.Q);
+                QRCodeData QrCodeInfo = QrGenerator.CreateQrCode(connection.Qr, QRCodeGenerator.ECCLevel.Q);
                 AsciiQRCode qrCode = new AsciiQRCode(QrCodeInfo);
                 var data = qrCode.GetGraphic(1);
                 Console.WriteLine(data);

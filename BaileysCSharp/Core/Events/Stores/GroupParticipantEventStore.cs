@@ -1,27 +1,27 @@
-﻿using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using Proto;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-    public class GroupParticipantEventStore : DataEventStore<GroupParticipantUpdateModel>
+    [Obsolete("Use socket.Ev.On(BaileysEvents.GroupParticipantsUpdate, ...) or socket.Ev.Process")]
+    public class GroupParticipantEventStore : LegacyEventStore
     {
-        public GroupParticipantEventStore() : base(false)
+        internal GroupParticipantEventStore(EventEmitter owner) : base(owner)
         {
         }
 
-        public event EventHandler<GroupParticipantUpdateModel> Update;
+        private EventHandler<GroupParticipantUpdateModel>? update;
+        public event EventHandler<GroupParticipantUpdateModel> Update { add { update += value; EnsureSubscribed(); } remove { update -= value; } }
 
-        public override void Execute(EmitType value, GroupParticipantUpdateModel[] args)
+        protected override void Handle(EventBatch batch)
         {
-            foreach (var item in args)
-            {
-                switch (value)
-                {
-                    case EmitType.Update:
-                        Update?.Invoke(this, item);
-                        break;
-                }
-            }
+            var item = batch.Get(BaileysEvents.GroupParticipantsUpdate);
+            if (item != null) Raise(update, item);
         }
     }
-
 }

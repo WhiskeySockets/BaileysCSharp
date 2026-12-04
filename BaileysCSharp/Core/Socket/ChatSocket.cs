@@ -37,10 +37,13 @@ namespace BaileysCSharp.Core.Socket
             events["CB:chatstate"] = HandlePresenceUpdate;
             events["CB:ib,,dirty"] = HandleDirtyUpdate;
 
-            EV.Connection.Update += Connection_Update;
+            connectionTap = EV.OnSync(BaileysEvents.ConnectionUpdate, Connection_Update);
         }
 
-        private async void Connection_Update(object? sender, ConnectionState e)
+        private IDisposable? connectionTap;
+
+        // runs inline on the emitting thread (like Baileys ev.on), so buffering starts before the next event is emitted
+        private async void Connection_Update(ConnectionUpdate e)
         {
             // .NET event handlers cannot return a Task: this is the only async void left in the connection path, so it must never throw
             try
@@ -56,7 +59,7 @@ namespace BaileysCSharp.Core.Socket
                     SendPresenceUpdate(SocketConfig.MarkOnlineOnConnect ? WAPresence.Available : WAPresence.Unavailable);
 
                 }
-                if (arg.ReceivedPendingNotifications)
+                if (arg.ReceivedPendingNotifications == true)
                 {
                     // if we don't have the app state key
                     // we keep buffering events until we finally have
@@ -697,7 +700,7 @@ namespace BaileysCSharp.Core.Socket
                     Logger.Warn("no name present, ignoring presence update requests...");
                     return;
                 }
-                EV.Emit(EmitType.Update, new ConnectionState() { IsOnline = type == WAPresence.Available });
+                EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { IsOnline = type == WAPresence.Available });
 
                 SendNode(new BinaryNode()
                 {

@@ -1,25 +1,27 @@
-﻿using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Groups;
+using BaileysCSharp.Core.Types.Messages;
+using BaileysCSharp.Core.Types.Newsletters;
+using Proto;
 
 namespace BaileysCSharp.Core.Events.Stores
 {
-    public class MessageHistoryEventStore : DataEventStore<MessageHistoryModel>
+    [Obsolete("Use socket.Ev.On(BaileysEvents.MessagingHistorySet, ...) or socket.Ev.Process")]
+    public class MessageHistoryEventStore : LegacyEventStore
     {
-
-        public MessageHistoryEventStore() : base(true)
+        internal MessageHistoryEventStore(EventEmitter owner) : base(owner)
         {
         }
 
-        public event EventHandler<MessageHistoryModel[]> Set;
+        private EventHandler<MessageHistoryModel[]>? set;
+        public event EventHandler<MessageHistoryModel[]> Set { add { set += value; EnsureSubscribed(); } remove { set -= value; } }
 
-        public override void Execute(EmitType value, MessageHistoryModel[] args)
+        protected override void Handle(EventBatch batch)
         {
-            switch (value)
-            {
-                case EmitType.Set:
-                    Set?.Invoke(this, args);
-                    break;
-            }
+            var item = batch.MessagingHistorySet;
+            if (item != null) Raise(set, new[] { item });
         }
     }
-
 }

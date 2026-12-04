@@ -96,8 +96,8 @@ namespace BaileysCSharp.Core.Auth
         public IDisposable AttachTo(EventEmitter ev)
         {
             var handler = CreateCredsUpdateHandler();
-            ev.Auth.Update += handler;
-            Action detach = () => ev.Auth.Update -= handler;
+            var subscription = ev.On(BaileysEvents.CredsUpdate, update => handler(this, update.Creds));
+            Action detach = subscription.Dispose;
             lock (_detach) _detach.Add(detach);
             return new Subscription(detach);
         }
