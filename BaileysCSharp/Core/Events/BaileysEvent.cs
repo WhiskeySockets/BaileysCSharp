@@ -199,7 +199,35 @@ namespace BaileysCSharp.Core.Events
 
     public sealed record BlocklistUpdate(IReadOnlyList<string> Blocklist, string Type);
 
-    public sealed record WaCallEvent(string ChatId, string From, string Id, DateTime Date, bool IsGroup, bool IsVideo, string Status, string? Offline = null, string? GroupJid = null, string? CallerPn = null);
+    /// <summary>Baileys <c>WACallUpdateType</c> values.</summary>
+    public static class WaCallStatus
+    {
+        public const string Offer = "offer";
+        public const string Ringing = "ringing";
+        public const string PreAccept = "preaccept";
+        public const string Transport = "transport";
+        public const string RelayLatency = "relaylatency";
+        public const string Timeout = "timeout";
+        public const string Reject = "reject";
+        public const string Accept = "accept";
+        public const string Terminate = "terminate";
+    }
+
+    /// <summary>Baileys <c>WACallEvent</c> (Types/Call.ts), the items of the <c>call</c> event. <see cref="Status"/> is one of <see cref="WaCallStatus"/>.</summary>
+    public sealed record WaCallEvent
+    {
+        public string ChatId { get; set; } = "";
+        public string From { get; set; } = "";
+        public string? CallerPn { get; set; }
+        public bool? IsGroup { get; set; }
+        public string? GroupJid { get; set; }
+        public string Id { get; set; } = "";
+        public DateTime Date { get; set; }
+        public bool? IsVideo { get; set; }
+        public string Status { get; set; } = WaCallStatus.Ringing;
+        public bool Offline { get; set; }
+        public double? LatencyMs { get; set; }
+    }
 
     public sealed record LabelEdit(string Id, string Name, int Color, bool Deleted);
 

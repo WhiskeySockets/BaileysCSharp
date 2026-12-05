@@ -733,6 +733,13 @@ namespace BaileysCSharp.Core.Socket
             return child?.getattr("url");
         }
 
+        /// <summary>Baileys <c>createCallLink</c>: creates a WhatsApp call link (<c>"audio"</c> or <c>"video"</c>) and returns its token, or null when the response has none. <paramref name="startTime"/> (unix seconds) schedules the call.</summary>
+        public async Task<string?> CreateCallLink(string type, long? startTime = null, TimeSpan? timeout = null)
+        {
+            var result = await QueryAsync(CallUtils.BuildCreateCallLinkStanza(GenerateMessageTag(), type, startTime), timeout).ConfigureAwait(false);
+            return GetBinaryNodeChild(result, "link_create")?.getattr("token");
+        }
+
         public void SendPresenceUpdate(WAPresence type, string toJid = "")
         {
             var me = Creds?.Me;

@@ -571,7 +571,12 @@ namespace BaileysCSharp.Core.Socket
                     }
                     break;
                 case "link_code_companion_reg":
-                    //Not sure if this is needed yet.
+                    // pairing-code login: the primary device entered our code (Baileys link_code_companion_reg)
+                    var finish = PairingCodeUtils.BuildCompanionFinish(Creds, node, GenerateMessageTag());
+                    Creds.AdvSecretKey = finish.AdvSecretKey;
+                    await QueryAsync(finish.Stanza).ConfigureAwait(false);
+                    Creds.Registered = true;
+                    EV.Emit(EmitType.Update, Creds);
                     break;
 
                 case "status":
@@ -1089,10 +1094,35 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
+        /// <summary>Baileys <c>callOfferCache</c>: offers of calls in progress, 5 minute TTL.</summary>
+        private CallOfferCache? callOffers;
+        private CallOfferCache CallOffers => callOffers ??= new CallOfferCache(SocketConfig.TimeProvider);
+
+        /// <summary>
+        /// Baileys <c>handleCall</c>: turns a <c>call</c> stanza into a <see cref="WaCallEvent"/> (emitted as the <c>call</c> event) and acks it.
+        /// Errors are logged, never thrown; the ack is always sent.
+        /// </summary>
         private async Task HandleCall(BinaryNode node)
         {
-            // call handling is not implemented yet; the stanza is still acked so the server does not redeliver it
-            await SendMessageAckAsync(node).ConfigureAwait(false);
+            try
+            {
+                var call = CallUtils.ParseCallNode(node, CallOffers, SocketConfig.TimeProvider.GetUtcNow());
+                EV.Emit(BaileysEvents.Call, new[] { call });
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(new { ex.Message, node = node.ToString() }, "error in handling call");
+            }
+            finally
+            {
+                await SendMessageAckAsync(node).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Baileys <c>rejectCall</c>: rejects an incoming call. <paramref name="callFrom"/> is the caller (<see cref="WaCallEvent.From"/>).</summary>
+        public async Task RejectCall(string callId, string callFrom)
+        {
+            await QueryAsync(CallUtils.BuildRejectCallStanza(Creds!.Me.ID, callId, callFrom)).ConfigureAwait(false);
         }
 
         /// <summary>

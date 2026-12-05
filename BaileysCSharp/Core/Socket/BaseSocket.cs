@@ -434,6 +434,52 @@ namespace BaileysCSharp.Core.Socket
             return true;
         }
 
+        /// <summary>
+        /// Baileys <c>requestPairingCode</c>: starts a pairing-code login (link with a phone number instead of scanning a QR) and returns the
+        /// 8-character code the user types into WhatsApp (Linked devices, Link with phone number instead).
+        /// </summary>
+        /// <remarks>
+        /// The socket still emits QR codes as usual: nothing is switched off. Request the code once the connection has reached the point where
+        /// the server wants a pairing, i.e. when the first <c>connection.update</c> with a <c>Qr</c> arrives (the QR is then simply ignored), and
+        /// only when <c>Creds.Registered</c> is false. Typical use:
+        /// <code>
+        /// socket.EV.Connection.Update += async (_, update) =>
+        /// {
+        ///     if (update.QR != null &amp;&amp; !socket.Creds!.Registered)
+        ///         Console.WriteLine("Pairing code: " + await socket.RequestPairingCode("27123456789"));
+        /// };
+        /// </code>
+        /// When the user enters the code the primary device sends a <c>link_code_companion_reg</c> notification; the library answers it
+        /// (<c>companion_finish</c>) and the normal <c>pair-success</c> flow completes the login. The creds (<c>pairingCode</c>, <c>me</c>,
+        /// later <c>advSecretKey</c>) change, so persist them through the creds update event as always.
+        /// </remarks>
+        /// <param name="phoneNumber">The phone number with country code, digits only (a leading + and separators are removed).</param>
+        /// <param name="customPairingCode">Optional own code, exactly 8 characters; a random Crockford code is generated when null.</param>
+        public async Task<string> RequestPairingCode(string phoneNumber, string? customPairingCode = null)
+        {
+            if (Creds == null)
+            {
+                throw new InvalidOperationException("No credentials");
+            }
+            var digits = new string((phoneNumber ?? "").Where(char.IsDigit).ToArray());
+            if (digits.Length == 0)
+            {
+                throw new ArgumentException("A phone number is required", nameof(phoneNumber));
+            }
+            if (customPairingCode != null)
+            {
+                PairingCodeUtils.ValidateCustomPairingCode(customPairingCode);
+            }
+
+            var pairingCode = customPairingCode ?? PairingCodeUtils.GeneratePairingCode();
+            Creds.PairingCode = pairingCode;
+            Creds.Me = PairingCodeUtils.BuildPairingMe(digits);
+            EV.Emit(EmitType.Update, Creds);
+
+            await SendNodeAsync(PairingCodeUtils.BuildCompanionHello(Creds, SocketConfig.Browser, GenerateMessageTag())).ConfigureAwait(false);
+            return pairingCode;
+        }
+
         private async Task RunQrLoopAsync(Queue<BinaryNode> refNodes, CancellationToken token)
         {
             try
