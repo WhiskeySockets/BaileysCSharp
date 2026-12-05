@@ -479,6 +479,9 @@ namespace BaileysCSharp.Core.Socket
 
             switch (nodeType)
             {
+                case "newsletter":
+                    await NewsletterNotificationUtils.HandleAsync(node, EV, UpsertMessage, Logger).ConfigureAwait(false);
+                    break;
                 case "mex":
                     await mexNotifications.HandleAsync(node).ConfigureAwait(false);
                     break;
@@ -487,7 +490,7 @@ namespace BaileysCSharp.Core.Socket
                     break;
                 case "w:gp2":
                     result = new WebMessageInfo();
-                    HandleGroupNotification(node.attrs.TryGetValue("participant", out var participantValue) ? participantValue : "", child, result);
+                    HandleGroupNotification(node, child, result);
                     break;
                 case "mediaretry":
                     var @event = DecodeMediaRetryNode(node);
@@ -559,15 +562,7 @@ namespace BaileysCSharp.Core.Socket
                     }
                     else if (child?.tag == "blocklist")
                     {
-                        var blocklists = GetBinaryNodeChildren(child, "item");
-                        foreach (var item in blocklists)
-                        {
-                            var jid = item.getattr("jid");
-                            var type = item.getattr("action") == "block" ? "add" : "remove";
-
-                            ///TODO: BLOCKLIST UPDATE
-                            //EV.BlockListUpdate([jid], type);
-                        }
+                        BlocklistUtils.EmitBlocklistNotification(child, EV);
                     }
                     break;
                 case "link_code_companion_reg":
@@ -698,19 +693,31 @@ namespace BaileysCSharp.Core.Socket
             return @event;
         }
 
-        private void HandleGroupNotification(string participant, BinaryNode child, WebMessageInfo msg)
+        /// <summary>
+        /// Baileys <c>handleGroupNotification</c> (messages-recv.ts): turns a <c>w:gp2</c> notification child into the stub message. Participants
+        /// are carried as JSON objects (<c>id</c>, <c>phoneNumber</c>, <c>lid</c>, <c>username</c>, <c>admin</c>) in the stub parameters, and join requests
+        /// as <c>{lid, pn}</c>.
+        /// </summary>
+        private void HandleGroupNotification(BinaryNode fullNode, BinaryNode child, WebMessageInfo msg)
         {
-            participant = GetBinaryNodeChild(child, "participant")?.attrs["jid"] ?? participant;
+            var actingParticipantLid = fullNode.getattr("participant");
+            var actingParticipantPn = fullNode.getattr("participant_pn");
+            var actingParticipantUsername = fullNode.getattr("participant_username");
+
+            var participantChild = GetBinaryNodeChild(child, "participant");
+            var affectedParticipantLid = participantChild?.getattr("jid") ?? actingParticipantLid;
+            var affectedParticipantPn = participantChild?.getattr("phone_number") ?? actingParticipantPn;
+
             switch (child.tag)
             {
                 case "create":
-                    var metadata = ExtractGroupMetaData(child);
+                    var metadata = GroupUtils.ExtractGroupMetadata(child);
                     msg.MessageStubType = WebMessageInfo.Types.StubType.GroupCreate;
                     msg.MessageStubParameters.Add(metadata.Subject);
-                    metadata.Author = participant;
                     msg.Key = new MessageKey()
                     {
                         Participant = metadata.Owner,
+                        ParticipantAlt = metadata.OwnerPn,
                     };
 
                     var chat = new ChatModel()
@@ -719,6 +726,10 @@ namespace BaileysCSharp.Core.Socket
                         Name = metadata.Subject ?? "",
                         ConversationTimestamp = metadata.Creation,
                     };
+
+                    metadata.Author = actingParticipantLid;
+                    metadata.AuthorPn = actingParticipantPn;
+                    metadata.AuthorUsername = actingParticipantUsername;
 
                     EV.Emit(EmitType.Upsert, chat);
                     EV.Emit(EmitType.Upsert, metadata);
@@ -735,28 +746,34 @@ namespace BaileysCSharp.Core.Socket
                         }
                     };
                     break;
+                case "modify":
+                    msg.MessageStubType = WebMessageInfo.Types.StubType.GroupParticipantChangeNumber;
+                    msg.MessageStubParameters.AddRange(GetBinaryNodeChildren(child, "participant").Select(p => p.getattr("jid") ?? ""));
+                    break;
                 case "promote":
                 case "demote":
                 case "remove":
                 case "add":
                 case "leave":
-                    Dictionary<string, WebMessageInfo.Types.StubType> WAMessageStubType = new Dictionary<string, WebMessageInfo.Types.StubType>();
-                    foreach (WebMessageInfo.Types.StubType value in System.Enum.GetValues(typeof(WebMessageInfo.Types.StubType)))
-                    {
-                        WAMessageStubType.Add(value.ToString(), value);
-                    }
-                    var stubType = $"GroupParticipant{CultureInfo.CurrentCulture.TextInfo.ToTitleCase(child.tag)}";
-                    msg.MessageStubType = WAMessageStubType[stubType];
-                    var participants = GetBinaryNodeChildren(child, "participant").Select(p => p.attrs["jid"]).ToArray();
-                    if (participants.Length == 1 && JidUtils.AreJidsSameUser(participants[0], participant) && child.tag == "remove")
+                    var stubType = $"GroupParticipant{CultureInfo.InvariantCulture.TextInfo.ToTitleCase(child.tag)}";
+                    msg.MessageStubType = System.Enum.Parse<WebMessageInfo.Types.StubType>(stubType);
+                    var participants = GroupUtils.ParseParticipants(child);
+                    if (participants.Count == 1 && child.tag == "remove"
+                        // if recv. "remove" message and sender removed themselves mark as left
+                        && (JidUtils.AreJidsSameUser(participants[0].ID, actingParticipantLid) || JidUtils.AreJidsSameUser(participants[0].ID, actingParticipantPn)))
                     {
                         msg.MessageStubType = WebMessageInfo.Types.StubType.GroupParticipantLeave;
                     }
-                    msg.MessageStubParameters.AddRange(participants);
+                    msg.MessageStubParameters.AddRange(participants.Select(GroupUtils.SerializeParticipant));
                     break;
                 case "subject":
                     msg.MessageStubType = WebMessageInfo.Types.StubType.GroupChangeSubject;
                     msg.MessageStubParameters.Add(child.attrs["subject"]);
+                    break;
+                case "description":
+                    var description = GetBinaryNodeChildString(child, "body");
+                    msg.MessageStubType = WebMessageInfo.Types.StubType.GroupChangeDescription;
+                    if (!string.IsNullOrEmpty(description)) msg.MessageStubParameters.Add(description);
                     break;
                 case "announcement":
                 case "not_announcement":
@@ -789,8 +806,21 @@ namespace BaileysCSharp.Core.Socket
 
                     }
                     break;
+                case "created_membership_requests":
+                    msg.MessageStubType = WebMessageInfo.Types.StubType.GroupMembershipJoinApprovalRequestNonAdminAdd;
+                    msg.MessageStubParameters.Add(GroupUtils.SerializeJoinRequestParticipant(affectedParticipantLid, affectedParticipantPn));
+                    msg.MessageStubParameters.Add("created");
+                    msg.MessageStubParameters.Add(child.getattr("request_method") ?? "");
+                    break;
+                case "revoked_membership_requests":
+                    var isDenied = JidUtils.AreJidsSameUser(affectedParticipantLid, actingParticipantLid);
+                    msg.MessageStubType = WebMessageInfo.Types.StubType.GroupMembershipJoinApprovalRequestNonAdminAdd;
+                    msg.MessageStubParameters.Add(GroupUtils.SerializeJoinRequestParticipant(affectedParticipantLid, affectedParticipantPn));
+                    msg.MessageStubParameters.Add(isDenied ? "revoked" : "rejected");
+                    break;
             }
         }
+
 
         private async Task HandleReceipt(BinaryNode node)
         {

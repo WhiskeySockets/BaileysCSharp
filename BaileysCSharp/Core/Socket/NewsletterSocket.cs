@@ -1,6 +1,7 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
+using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Messages;
 using BaileysCSharp.Core.Types.Newsletters;
@@ -22,25 +23,25 @@ using static Proto.Message.Types;
 namespace BaileysCSharp.Core.Socket
 {
 
-    public class NewsletterSocket : BusinessSocket
+    public abstract class NewsletterSocket : GroupSocket
     {
         public const string queryMexFetchNewsletterEnforcementsJobQuery = "8232776406750176";
-        public const string WAWebMexAdminCountNewsletterJobMutation = "7130823597031706";
+        public const string WAWebMexAdminCountNewsletterJobMutation = QueryIds.ADMIN_COUNT;
         public const string queryRecommendedNewsletters = "7263823273662354";
         public const string queryNewslettersDirectory = "";
         public const string querySubscribedNewsletters = "";
         public const string queryNewsletterSubscribers = "";
 
 
-        public const string WAWebMexMetaDataNewsletterJobMutation = "6620195908089573";
+        public const string WAWebMexMetaDataNewsletterJobMutation = QueryIds.METADATA;
 
-        public const string WAWebMexMuteNewsletterJobMutation = "25151904754424642";
-        public const string WAWebMexUnmuteNewsletterJobMutation = "7337137176362961";
-        public const string WAWebMexUpdateNewsletterJobMutation = "7150902998257522";
-        public const string WAWebMexCreateNewsletterJobMutation = "6996806640408138";
-        public const string WAWebMexDeleteNewsletterJobMutation = "8316537688363079";
-        public const string WAWebMexUnfollowNewsletter = "7238632346214362";
-        public const string WAWebMexFollowNewsletter = "7871414976211147";
+        public const string WAWebMexMuteNewsletterJobMutation = QueryIds.MUTE;
+        public const string WAWebMexUnmuteNewsletterJobMutation = QueryIds.UNMUTE;
+        public const string WAWebMexUpdateNewsletterJobMutation = QueryIds.UPDATE_METADATA;
+        public const string WAWebMexCreateNewsletterJobMutation = QueryIds.CREATE;
+        public const string WAWebMexDeleteNewsletterJobMutation = QueryIds.DELETE;
+        public const string WAWebMexUnfollowNewsletter = QueryIds.UNFOLLOW;
+        public const string WAWebMexFollowNewsletter = QueryIds.FOLLOW;
 
 
 
@@ -309,21 +310,13 @@ namespace BaileysCSharp.Core.Socket
             return default;
         }
 
+        /// <summary>
+        /// Baileys v7 <c>newsletterMetadata</c>: sends <c>fetch_creation_time</c>, <c>fetch_full_image</c> and <c>fetch_viewer_metadata</c> as true so the
+        /// result carries <c>viewer_metadata</c> (role, mute), the creation time and the picture.
+        /// </summary>
         public async Task<NewsletterMetaData> NewsletterMetadata(string key, NewsletterMetaDataType type)
         {
-            var @params = new NewsletterMetadataVariable()
-            {
-                Input = new NewsletterQueryInput()
-                {
-                    Key = key,
-                    Type = type.ToString(),
-                    ViewRole = "GUEST"
-                },
-                FetchCreationTime = false,
-                FetchFullImage = false,
-                FetchViewerMetadata = false,
-            };
-            var result = await NewsletterWMexQuery(WAWebMexMetaDataNewsletterJobMutation, @params);
+            var result = await NewsletterWMexQuery(WAWebMexMetaDataNewsletterJobMutation, BuildNewsletterMetadataVariables(key, type));
             var content = GetBinaryNodeChild(result, "result");
             if (content != null)
             {
@@ -333,6 +326,17 @@ namespace BaileysCSharp.Core.Socket
             }
             return default;
         }
+
+        internal static NewsletterMetadataVariable BuildNewsletterMetadataVariables(string key, NewsletterMetaDataType type) => new()
+        {
+            Input = new NewsletterQueryInput { Key = key, Type = type.ToString() },
+            FetchCreationTime = true,
+            FetchFullImage = true,
+            FetchViewerMetadata = true,
+        };
+
+        internal static string SerializeNewsletterVariables(INewsletterVariable variables)
+            => JsonSerializer.Serialize(variables, variables.GetType(), NewsletterJsonOptions);
 
         public async Task<long> NewsletterAdminCount(string jid)
         {
@@ -351,8 +355,115 @@ namespace BaileysCSharp.Core.Socket
             return -1;
         }
 
-        //newsletterChangeOwner,
-        //newsletterDemote,
+        /// <summary>
+        /// Baileys <c>newsletterSubscribers</c> (<c>{ subscribers: number }</c>). Deviation: Baileys v7 sends <c>QueryIds.SUBSCRIBERS</c>, but that id is
+        /// answered with an <c>xwa2_newsletter_admin</c> payload (no subscriber data) so it always fails. This implementation instead reads
+        /// <c>thread_metadata.subscribers_count</c> from <see cref="NewsletterMetadata"/> (by JID).
+        /// </summary>
+        public async Task<NewsletterSubscribersResult> NewsletterSubscribers(string jid)
+        {
+            var metadata = await NewsletterMetadata(jid, NewsletterMetaDataType.JID);
+            return SubscribersFromMetadata(metadata);
+        }
+
+        internal static NewsletterSubscribersResult SubscribersFromMetadata(NewsletterMetaData? metadata)
+        {
+            if (metadata?.Thread == null)
+                throw new Boom("Unexpected response structure for newsletter subscribers");
+            _ = int.TryParse(metadata.Thread.SubscribersCount, out var count);
+            return new NewsletterSubscribersResult(count);
+        }
+
+        /// <summary>Baileys <c>newsletterChangeOwner</c>.</summary>
+        public Task NewsletterChangeOwner(string jid, string newOwnerJid)
+            => ExecuteWMexQuery<JsonElement?>(new Dictionary<string, object?> { ["newsletter_id"] = jid, ["user_id"] = newOwnerJid }, QueryIds.CHANGE_OWNER, XWAPaths.xwa2_newsletter_change_owner);
+
+        /// <summary>Baileys <c>newsletterDemote</c>.</summary>
+        public Task NewsletterDemote(string jid, string userJid)
+            => ExecuteWMexQuery<JsonElement?>(new Dictionary<string, object?> { ["newsletter_id"] = jid, ["user_id"] = userJid }, QueryIds.DEMOTE, XWAPaths.xwa2_newsletter_demote);
+
+        /// <summary>Baileys <c>newsletterRemovePicture</c> (<c>newsletterUpdate(jid, { picture: '' })</c>).</summary>
+        public Task NewsletterRemovePicture(string jid)
+            => ExecuteWMexQuery<JsonElement?>(NewsletterUpdateVariables(jid, new Dictionary<string, object?> { ["picture"] = "" }), QueryIds.UPDATE_METADATA, "xwa2_newsletter_update");
+
+        private static Dictionary<string, object?> NewsletterJidVariables(string jid) => new() { ["newsletter_id"] = jid };
+
+        private static Dictionary<string, object?> NewsletterUpdateVariables(string jid, Dictionary<string, object?> updates)
+        {
+            // Baileys: updates: { ...updates, settings: null }
+            updates["settings"] = null;
+            return new Dictionary<string, object?> { ["newsletter_id"] = jid, ["updates"] = updates };
+        }
+
+        /// <summary>Baileys <c>newsletterReactMessage</c>: reacts with <paramref name="reaction"/>, or removes the reaction when it is null or empty.</summary>
+        public Task NewsletterReactMessage(string jid, string serverId, string? reaction = null)
+            => Query(BuildNewsletterReactNode(jid, serverId, reaction, GenerateMessageTag()));
+
+        internal static BinaryNode BuildNewsletterReactNode(string jid, string serverId, string? reaction, string id)
+        {
+            var attrs = new Dictionary<string, string> { ["to"] = jid };
+            if (string.IsNullOrEmpty(reaction)) attrs["edit"] = "7";
+            attrs["type"] = "reaction";
+            attrs["server_id"] = serverId;
+            attrs["id"] = id;
+            return new BinaryNode("message")
+            {
+                attrs = attrs,
+                content = new[]
+                {
+                    new BinaryNode("reaction") { attrs = string.IsNullOrEmpty(reaction) ? new Dictionary<string, string>() : new Dictionary<string, string> { ["code"] = reaction } },
+                },
+            };
+        }
+
+        /// <summary>
+        /// Baileys <c>newsletterFetchMessages</c>. Sends the shape that works live: <c>iq xmlns=newsletter type=get to=s.whatsapp.net</c> with
+        /// <c>&lt;messages type="jid" jid=... count=... [before] [after]/&gt;</c>; the v7 <c>message_updates</c> shape sent to the channel jid is never answered.
+        /// The legacy <c>messages</c> shape has no <c>since</c>; a non-zero <paramref name="since"/> is sent as <c>before</c> (as upstream's fix does).
+        /// Use <see cref="NewsletterFetchParser.ParseFetchedMessages"/> to read the result.
+        /// </summary>
+        public Task<BinaryNode> NewsletterFetchMessages(string jid, int count, long? since = null, long? after = null)
+            => Query(BuildNewsletterFetchMessagesNode("jid", jid, count, since, after, GenerateMessageTag()));
+
+        /// <summary>Baileys v6 <c>newsletterFetchMessages(type, key, count, after)</c>; <paramref name="type"/> is "jid" or "invite" (key attribute <c>jid</c> / <c>key</c>).</summary>
+        public Task<BinaryNode> NewsletterFetchMessages(string type, string key, int count, long? after = null)
+            => Query(BuildNewsletterFetchMessagesNode(type, key, count, null, after, GenerateMessageTag()));
+
+        internal static BinaryNode BuildNewsletterFetchMessagesNode(string type, string key, int count, long? before, long? after, string id)
+        {
+            var attrs = new Dictionary<string, string>
+            {
+                ["type"] = type,
+                [type == "invite" ? "key" : "jid"] = key,
+                ["count"] = count.ToString(),
+            };
+            if (before.HasValue && before.Value != 0) attrs["before"] = before.Value.ToString();
+            if (after.HasValue && after.Value != 0) attrs["after"] = after.Value.ToString();
+            return new BinaryNode("iq")
+            {
+                attrs = { ["id"] = id, ["type"] = "get", ["to"] = S_WHATSAPP_NET, ["xmlns"] = "newsletter" },
+                content = new[] { new BinaryNode("messages") { attrs = attrs } },
+            };
+        }
+
+        /// <summary>
+        /// Baileys v6 <c>newsletterFetchUpdates</c>: <c>iq xmlns=newsletter type=get to=&lt;jid&gt;</c> with <c>&lt;message_updates count [after] [since]/&gt;</c>.
+        /// Unverified live: the server did not answer this shape in diagnostics (timed out).
+        /// </summary>
+        public Task<BinaryNode> NewsletterFetchUpdates(string jid, int count, long? after = null, long? since = null)
+            => Query(BuildNewsletterFetchUpdatesNode(jid, count, after, since, GenerateMessageTag()));
+
+        internal static BinaryNode BuildNewsletterFetchUpdatesNode(string jid, int count, long? after, long? since, string id)
+        {
+            var attrs = new Dictionary<string, string> { ["count"] = count.ToString() };
+            if (after.HasValue && after.Value != 0) attrs["after"] = after.Value.ToString();
+            if (since.HasValue) attrs["since"] = since.Value.ToString();
+            return new BinaryNode("iq")
+            {
+                attrs = { ["id"] = id, ["type"] = "get", ["xmlns"] = "newsletter", ["to"] = jid },
+                content = new[] { new BinaryNode("message_updates") { attrs = attrs } },
+            };
+        }
 
         public async Task<bool> NewsletterDelete(string jid)
         {
@@ -373,44 +484,7 @@ namespace BaileysCSharp.Core.Socket
             return false;
         }
 
-        //newsletterReactMessage,
-        //newsletterfetchMessages,
-        //newsletterfetchUpdates
 
 
-        public async Task<WebMessageInfo?> SendNewsletterMessage(string jid, INewsletterMessageContent content)
-        {
-            var decoded = JidUtils.JidDecode(jid);
-            if (decoded?.Server == "newsletter")
-            {
-                var fullMsg = new WebMessageInfo()
-                {
-                    Message = new Message() { },
-                    Key = new MessageKey()
-                    {
-                        FromMe = true,
-                        RemoteJid = jid,
-                        Participant = Creds.Me.ID,
-                        Id = GenerateMessageID()
-                    }
-                };
-
-                if (content is NewsletterTextMessage text)
-                {
-                    fullMsg.Message.ExtendedTextMessage = new ExtendedTextMessage()
-                    {
-                        Text = text.Text,
-                    };
-                }
-
-                await RelayMessage(jid, fullMsg.Message, new MessageRelayOptions()
-                {
-                    MessageID = fullMsg.Key.Id,
-                });
-
-                await UpsertMessage(fullMsg, MessageEventType.Append);
-            }
-            throw new Exception($"{decoded?.Server} not supported");
-        }
     }
 }

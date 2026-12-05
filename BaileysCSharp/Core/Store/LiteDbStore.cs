@@ -310,25 +310,30 @@ namespace BaileysCSharp.Core.Store
         {
             var group = groupMetaData.FindByID(e.Jid);
             if (group == null) return 0;
+            if (e.Action is not ("add" or "remove" or "promote" or "demote")) return 0;
+
+            // the affected members; producers that only know the author (older events) fall back to it
+            var targets = e.Participants.Count > 0 ? e.Participants : [new GroupParticipantModel { ID = e.Participant }];
 
             var participants = (group.Participants ?? []).ToList();
-            var existing = participants.FirstOrDefault(x => x.ID == e.Participant);
-            switch (e.Action)
+            foreach (var target in targets)
             {
-                case "add":
-                    if (existing == null) participants.Add(new GroupParticipantModel { ID = e.Participant });
-                    break;
-                case "remove":
-                    if (existing != null) participants.Remove(existing);
-                    break;
-                case "promote":
-                    if (existing != null) existing.ParticipantType = "admin";
-                    break;
-                case "demote":
-                    if (existing != null) existing.ParticipantType = null;
-                    break;
-                default:
-                    return 0;
+                var existing = participants.FirstOrDefault(x => x.ID == target.ID);
+                switch (e.Action)
+                {
+                    case "add":
+                        if (existing == null) participants.Add(new GroupParticipantModel { ID = target.ID, PhoneNumber = target.PhoneNumber, Lid = target.Lid, Username = target.Username, ParticipantType = target.ParticipantType });
+                        break;
+                    case "remove":
+                        if (existing != null) participants.Remove(existing);
+                        break;
+                    case "promote":
+                        if (existing != null) existing.ParticipantType = "admin";
+                        break;
+                    case "demote":
+                        if (existing != null) existing.ParticipantType = null;
+                        break;
+                }
             }
             group.Participants = participants.ToArray();
             group.Size = (ulong)participants.Count;

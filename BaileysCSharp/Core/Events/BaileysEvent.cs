@@ -229,9 +229,14 @@ namespace BaileysCSharp.Core.Events
         public double? LatencyMs { get; set; }
     }
 
-    public sealed record LabelEdit(string Id, string Name, int Color, bool Deleted);
+    /// <summary>Baileys <c>Label</c> (<c>labels.edit</c>); <see cref="PredefinedId"/> is the stringified predefined label id when set.</summary>
+    public sealed record LabelEdit(string Id, string Name, int Color, bool Deleted, string? PredefinedId = null);
 
-    public sealed record LabelAssociationUpdate(string LabelId, string ChatId, string? MessageId, string Type);
+    /// <summary>Baileys <c>LabelAssociation</c>: <see cref="Type"/> is a <see cref="Types.Chats.LabelAssociationType"/>; <see cref="MessageId"/> is only set for message associations.</summary>
+    public sealed record LabelAssociation(string Type, string ChatId, string LabelId, string? MessageId);
+
+    /// <summary><c>labels.association</c>: <see cref="Type"/> is <c>add</c> or <c>remove</c>.</summary>
+    public sealed record LabelAssociationUpdate(LabelAssociation Association, string Type);
 
     public sealed record NewsletterReaction(string Id, string ServerId, string? Code, int? Count, bool? Removed);
 

@@ -9,6 +9,10 @@ namespace BaileysCSharp.Core.Types.Chats
         [BsonId]
         public string ID { get; set; }
         public string LID { get; set; }
+        /// <summary>Baileys <c>Contact.username</c>.</summary>
+        public string? Username { get; set; }
+        /// <summary>Baileys <c>Contact.phoneNumber</c> (the PN jid when known, for contacts identified by LID).</summary>
+        public string? PhoneNumberJid { get; set; }
         public string Name { get; set; }
 
         public string Notify { get; set; }

@@ -82,9 +82,11 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, DefaultLogger? logger = null, SignalRepository? repository = null, PlaceholderResendCache? placeholderResendCache = null)
+        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, DefaultLogger? logger = null, SignalRepository? repository = null, PlaceholderResendCache? placeholderResendCache = null, Func<MessageKey, Task<Message?>>? getMessage = null)
         {
             var meId = creds.Me.ID;
+            Task<string?> GetPnForLid(string lid) => repository != null ? repository.LidMapping.GetPnForLidAsync(lid) : Task.FromResult<string?>(null);
+            Task<string?> GetLidForPn(string pn) => repository != null ? repository.LidMapping.GetLidForPnAsync(pn) : Task.FromResult<string?>(null);
             var chat = new ChatModel()
             {
                 ID = JidUtils.JidNormalizedUser(GetChatID(message.Key))
@@ -210,6 +212,20 @@ namespace BaileysCSharp.Core.Utils
                     case Message.Types.ProtocolMessage.Types.Type.MessageEdit:
                         var editedResponse = protocolMsg.EditedMessage;
                         break;
+                    case Message.Types.ProtocolMessage.Types.Type.GroupMemberLabelChange:
+                        {
+                            var memberLabel = protocolMsg.MemberLabel;
+                            if (memberLabel != null && !string.IsNullOrEmpty(memberLabel.Label))
+                            {
+                                ev.Emit(BaileysEvents.GroupMemberTagUpdate, new GroupMemberTagUpdate(
+                                    chat.ID,
+                                    message.Key.Participant,
+                                    message.Key.ParticipantAlt,
+                                    memberLabel.Label,
+                                    (long)message.MessageTimestamp));
+                            }
+                        }
+                        break;
                     case Message.Types.ProtocolMessage.Types.Type.LidMigrationMappingSync:
                         {
                             var payload = LIDMigrationMappingSyncPayload.Parser.ParseFrom(protocolMsg.LidMigrationMappingSyncMessage.EncodedMappingPayload);
@@ -242,30 +258,53 @@ namespace BaileysCSharp.Core.Utils
             {
                 ev.Emit(EmitType.Reaction, new MessageReactionModel(content.ReactionMessage, content.ReactionMessage.Key));
             }
+            else if (content?.EncEventResponseMessage != null)
+            {
+                await PollEventUtils.ProcessEventResponseAsync(message, content.EncEventResponseMessage, meId, getMessage, GetPnForLid, ev, logger, creds.Me?.LID, GetLidForPn).ConfigureAwait(false);
+            }
             else if (message.HasMessageStubType)
             {
                 var jid = message.Key.RemoteJid;
-                var participants = new List<string>();
+                var participants = new List<GroupParticipantModel>();
+                var author = message.Key.Participant ?? message.Participant;
 
                 var emitParticipantsUpdate = new Action<string>(action =>
                 {
-                    ev.Emit(EmitType.Update, new GroupParticipantUpdateModel(jid, message.Participant, action));
+                    ev.Emit(EmitType.Update, new GroupParticipantUpdateModel(jid, author, action)
+                    {
+                        AuthorPn = message.Key.ParticipantAlt,
+                        AuthorUsername = message.Key.ParticipantUsername,
+                        Participants = participants,
+                    });
                 });
                 var emitGroupUpdate = new Action<GroupMetadataModel>(update =>
                 {
+                    update.Author = author;
+                    update.AuthorPn = message.Key.ParticipantAlt;
+                    update.AuthorUsername = message.Key.ParticipantUsername;
                     ev.Emit(EmitType.Update, update);
                 });
 
                 var participantsIncludesMe = new Func<bool>(() =>
                 {
-                    return participants.Any(x => JidUtils.AreJidsSameUser(meId, x));
+                    return participants.Any(p => GroupUtils.ParticipantAddresses(p).Any(a => JidUtils.AreJidsSameUser(meId, a) || (creds.Me.LID != null && JidUtils.AreJidsSameUser(creds.Me.LID, a))));
+                });
+                var readParticipants = new Action(() =>
+                {
+                    participants = message.MessageStubParameters.Select(GroupUtils.ParseStubParticipant).ToList();
                 });
 
                 switch (message.MessageStubType)
                 {
+                    case WebMessageInfo.Types.StubType.GroupParticipantChangeNumber:
+                        readParticipants();
+                        emitParticipantsUpdate("modify");
+                        break;
                     case WebMessageInfo.Types.StubType.GroupParticipantLeave:
                     case WebMessageInfo.Types.StubType.GroupParticipantRemove:
+                        readParticipants();
                         emitParticipantsUpdate("remove");
+                        // mark the chat read only if you left the group
                         if (participantsIncludesMe())
                         {
                             chat.ReadOnly = true;
@@ -274,17 +313,19 @@ namespace BaileysCSharp.Core.Utils
                     case WebMessageInfo.Types.StubType.GroupParticipantAdd:
                     case WebMessageInfo.Types.StubType.GroupParticipantInvite:
                     case WebMessageInfo.Types.StubType.GroupParticipantAddRequestJoin:
-                        participants = message.MessageStubParameters.ToList();
+                        readParticipants();
                         if (participantsIncludesMe())
                         {
-                            chat.ReadOnly = true;
+                            chat.ReadOnly = false;
                         }
                         emitParticipantsUpdate("add");
                         break;
                     case WebMessageInfo.Types.StubType.GroupParticipantDemote:
+                        readParticipants();
                         emitParticipantsUpdate("demote");
                         break;
                     case WebMessageInfo.Types.StubType.GroupParticipantPromote:
+                        readParticipants();
                         emitParticipantsUpdate("promote");
                         break;
                     case WebMessageInfo.Types.StubType.GroupChangeAnnounce:
@@ -336,13 +377,36 @@ namespace BaileysCSharp.Core.Utils
                             emitGroupUpdate(group);
                         }
                         break;
+                    case WebMessageInfo.Types.StubType.GroupChangeDescription:
+                        group = store.GetGroup(jid);
+                        if (group != null && message.MessageStubParameters.Count > 0)
+                        {
+                            group.Desc = message.MessageStubParameters[0];
+                            emitGroupUpdate(group);
+                        }
+                        break;
+                    case WebMessageInfo.Types.StubType.GroupMembershipJoinApprovalRequestNonAdminAdd:
+                        if (message.MessageStubParameters.Count >= 2)
+                        {
+                            var (requestLid, requestPn) = GroupUtils.ParseJoinRequestParticipant(message.MessageStubParameters[0]);
+                            ev.Emit(BaileysEvents.GroupJoinRequest, new GroupJoinRequest(
+                                jid,
+                                author,
+                                message.Key.ParticipantAlt,
+                                message.Key.ParticipantUsername,
+                                requestLid ?? "",
+                                requestPn,
+                                message.MessageStubParameters[1],
+                                message.MessageStubParameters.Count > 2 ? message.MessageStubParameters[2] : ""));
+                        }
+                        break;
                     default:
                         break;
                 }
             }
             else if (content?.PollUpdateMessage != null)
             {
-
+                await PollEventUtils.ProcessPollUpdateAsync(message, content.PollUpdateMessage, meId, getMessage, GetPnForLid, ev, logger, creds.Me?.LID, GetLidForPn).ConfigureAwait(false);
             }
 
             ev.Emit(EmitType.Update, chat);
@@ -361,7 +425,7 @@ namespace BaileysCSharp.Core.Utils
 
             return (normalizedContent != null
                 || Constants.REAL_MSG_STUB_TYPES.Contains(message.MessageStubType)
-                || (Constants.REAL_MSG_REQ_ME_STUB_TYPES.Contains(message.MessageStubType) & message.MessageStubParameters.Any(x => JidUtils.AreJidsSameUser(meId, x)))
+                || (Constants.REAL_MSG_REQ_ME_STUB_TYPES.Contains(message.MessageStubType) & message.MessageStubParameters.Any(x => GroupUtils.ParticipantAddresses(GroupUtils.ParseStubParticipant(x)).Any(a => JidUtils.AreJidsSameUser(meId, a))))
                 )
                 & hasSomeContent
                 & normalizedContent?.ProtocolMessage == null

@@ -318,52 +318,7 @@ namespace BaileysCSharp.Core.Socket
 
 
 
-        public GroupMetadataModel ExtractGroupMetaData(BinaryNode result)
-        {
-            var group = GetBinaryNodeChild(result, "group");
-            var descChild = GetBinaryNodeChild(result, "description");
-            string desc = "";
-            string descId = "";
-            if (descChild != null)
-            {
-                desc = GetBinaryNodeChildString(descChild, "body");
-                descId = descChild.attrs["id"];
-            }
-
-
-            var groupId = group.attrs["id"].Contains("@") ? group.attrs["id"] : JidUtils.JidEncode(group.attrs["id"], "g.us");
-            var eph = GetBinaryNodeChild(group, "ephemeral")?.attrs["expiration"].ToUInt64();
-
-            var participants = GetBinaryNodeChildren(group, "participant");
-            var memberAddMode = GetBinaryNodeChildString(group, "member_add_mode") == "all_member_add";
-
-            var metadata = new GroupMetadataModel
-            {
-                ID = groupId,
-                Subject = group.getattr("subject"),
-                SubjectOwner = group.getattr("s_o"),
-                SubjectTime = group.getattr("s_t").ToUInt64(),
-                Size = (ulong)participants.Length,
-                Creation = group.attrs["creation"].ToUInt64(),
-                Owner = group.getattr("creator") != null ? JidUtils.JidNormalizedUser(group.attrs["creator"]) : null,
-                Desc = desc,
-                DescID = descId,
-                Restrict = GetBinaryNodeChild(group, "locked") != null,
-                Announce = GetBinaryNodeChild(group, "announcement") != null,
-                IsCommunity = GetBinaryNodeChild(group, "parent") != null,
-                IsCommunityAnnounce = GetBinaryNodeChild(group, "default_sub_group") != null,
-                JoinApprovalMode = GetBinaryNodeChild(group, "membership_approval_mode") != null,
-                MemberAddMode = memberAddMode,
-                Participants = participants.Select(x => new GroupParticipantModel()
-                {
-                    ID = x.attrs["jid"],
-                    ParticipantType = x.getattr("type")
-
-                }).ToArray(),
-                EphemeralDuration = eph
-            };
-
-
-            return metadata;
-        }    }
+        /// <summary>Baileys <c>extractGroupMetadata</c> (see <see cref="GroupUtils.ExtractGroupMetadata"/>).</summary>
+        public GroupMetadataModel ExtractGroupMetaData(BinaryNode result) => GroupUtils.ExtractGroupMetadata(result);
+    }
 }

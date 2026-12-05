@@ -26,6 +26,7 @@ namespace BaileysCSharp.Core.Socket
             if (disposing)
             {
                 connectionTap?.Dispose();
+                lidMappingTap?.Dispose();
                 TcTokens.Dispose();
                 syncState.Dispose();
                 processingMutex.Dispose();
@@ -64,9 +65,12 @@ namespace BaileysCSharp.Core.Socket
                 OnUnexpectedError);
 
             connectionTap = EV.OnSync(BaileysEvents.ConnectionUpdate, Connection_Update);
+            // Baileys chats.ts: persist every announced LID/PN pair (sync actions, newsletter linked-profile notifications)
+            lidMappingTap = EV.OnSync(BaileysEvents.LidMappingUpdate, mapping => FireAndForget(() => Repository.LidMapping.StoreLidPnMappingsAsync([mapping]), "store lid mapping"));
         }
 
         private IDisposable? connectionTap;
+        private IDisposable? lidMappingTap;
 
         // runs inline on the emitting thread (like Baileys ev.on), so buffering starts before the next event is emitted
         private void Connection_Update(ConnectionUpdate e)
@@ -203,7 +207,7 @@ namespace BaileysCSharp.Core.Socket
 
             var t2 = Task.Run(async () =>
             {
-                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV, Logger, Repository, PlaceholderResends);
+                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV, Logger, Repository, PlaceholderResends, key => SocketConfig.GetMessage(key, CancellationToken.None));
             });
             await Task.WhenAll(t1, t2);
             if (historyMsg?.HasProgress ?? false)
@@ -676,27 +680,26 @@ namespace BaileysCSharp.Core.Socket
         }
 
         //TODO updateProfileName
-        private async Task FetchBlocklist()
+
+        /// <summary>
+        /// Baileys <c>fetchBlocklist</c>: the blocked jids. Also emits <c>blocklist.set</c> (declared in Baileys' event map, never emitted by
+        /// v7 itself; it gives consumers the full list to seed from).
+        /// </summary>
+        public async Task<List<string>> FetchBlocklist()
         {
-            var fetchBlocklist = new BinaryNode()
-            {
-                tag = "iq",
-                attrs =
-                {
-                    {"xmlns", "blocklist" },
-                    {"to", S_WHATSAPP_NET },
-                    {"type", "get" }
-                },
-            };
-
-            var result = await Query(fetchBlocklist);
-            var listNode = GetBinaryNodeChild(result, "list");
-            var binary = GetBinaryNodeChildren(listNode, "item");
-            var count = binary.Count();
-
+            var result = await Query(BlocklistUtils.BuildFetchBlocklistNode()).ConfigureAwait(false);
+            var blocklist = BlocklistUtils.ParseBlocklist(result);
+            EV.Emit(BaileysEvents.BlocklistSet, new BlocklistSet(blocklist));
+            return blocklist;
         }
 
-        //TODO updateBlockStatus
+        /// <summary>Baileys <c>updateBlockStatus</c>: <paramref name="action"/> is <c>block</c> or <c>unblock</c>.</summary>
+        public async Task UpdateBlockStatus(string jid, string action)
+        {
+            var node = await BlocklistUtils.BuildUpdateBlockStatusNodeAsync(jid, action, GetLidForPn, GetPnForLid).ConfigureAwait(false);
+            await Query(node).ConfigureAwait(false);
+        }
+
         //TODO getBusinessProfile
         //TODO getBusinessProfile
         //profilePictureUrl 
@@ -1141,6 +1144,24 @@ namespace BaileysCSharp.Core.Socket
                     Operation = SyncdMutation.Types.SyncdOperation.Set,
                 };
             }
+            else if (modification is AddLabelChatModification addLabel)
+            {
+                var label = new SyncActionValue.Types.LabelEditAction()
+                {
+                    Name = addLabel.AddLabel.Name,
+                    Color = addLabel.AddLabel.Color,
+                    Deleted = addLabel.AddLabel.Deleted,
+                };
+                if (addLabel.AddLabel.PredefinedId.HasValue) label.PredefinedId = addLabel.AddLabel.PredefinedId.Value;
+                patch = new WAPatchCreate()
+                {
+                    SyncAction = new SyncActionValue() { LabelEditAction = label },
+                    Index = ["label_edit", addLabel.AddLabel.Id],
+                    Type = "regular",
+                    ApiVersion = 3,
+                    Operation = SyncdMutation.Types.SyncdOperation.Set,
+                };
+            }
             else if (modification is AddChatLabelChatModification addchat)
             {
                 patch = new WAPatchCreate()
@@ -1255,10 +1276,20 @@ namespace BaileysCSharp.Core.Socket
 
         //TODO: chatModify
         //TODO: star
-        //TODO: addChatLabel
-        //TODO: removeChatLabel
-        //TODO: addMessageLabel
-        //TODO: removeMessageLabel
+        /// <summary>Baileys <c>addLabel</c>: creates or edits a label (an app state <c>label_edit</c> mutation).</summary>
+        public void AddLabel(string jid, LabelActionBody label) => ChatModify(new AddLabelChatModification { AddLabel = label }, jid);
+
+        /// <summary>Baileys <c>addChatLabel</c>.</summary>
+        public void AddChatLabel(string jid, string labelId) => ChatModify(new AddChatLabelChatModification { AddChatLabel = new ChatLabelAssociationActionBody { LabelID = labelId } }, jid);
+
+        /// <summary>Baileys <c>removeChatLabel</c>.</summary>
+        public void RemoveChatLabel(string jid, string labelId) => ChatModify(new RemoveChatLabelChatModification { RemoveChatLabel = new ChatLabelAssociationActionBody { LabelID = labelId } }, jid);
+
+        /// <summary>Baileys <c>addMessageLabel</c>.</summary>
+        public void AddMessageLabel(string jid, string messageId, string labelId) => ChatModify(new AddMessageLabelChatModification { AddMessageLabel = new MessageLabelAssociationActionBody { MessageID = messageId, LabelID = labelId } }, jid);
+
+        /// <summary>Baileys <c>removeMessageLabel</c>.</summary>
+        public void RemoveMessageLabel(string jid, string messageId, string labelId) => ChatModify(new RemoveMessageLabelChatModification { RemoveMessageLabel = new MessageLabelAssociationActionBody { MessageID = messageId, LabelID = labelId } }, jid);
 
         private async Task ExecuteInitQueries()
         {

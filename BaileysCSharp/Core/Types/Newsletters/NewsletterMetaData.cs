@@ -26,6 +26,26 @@ namespace BaileysCSharp.Core.Types.Newsletters
         public ViewerMetadata Viewer { get; set; }
 
 
+        /// <summary>Viewer role (OWNER, ADMIN, SUBSCRIBER, GUEST); only present when the metadata was fetched with viewer metadata.</summary>
+        [JsonIgnore]
+        public string? Role => Viewer?.Role;
+
+        /// <summary>Viewer mute state (ON/OFF).</summary>
+        [JsonIgnore]
+        public string? Mute => Viewer?.Mute;
+
+        /// <summary>Creation time in unix seconds.</summary>
+        [JsonIgnore]
+        public long? CreationTime => long.TryParse(Thread?.CreationTime, out var v) ? v : null;
+
+        /// <summary>Subscriber count (<c>thread_metadata.subscribers_count</c>).</summary>
+        [JsonIgnore]
+        public long? Subscribers => long.TryParse(Thread?.SubscribersCount, out var v) ? v : null;
+
+        /// <summary>Reaction mode (<c>thread_metadata.settings.reaction_codes.value</c>).</summary>
+        [JsonIgnore]
+        public string? ReactionCodes => Thread?.Settings?.ReactionCodes?.Value;
+
         public class Description
         {
             [JsonPropertyName("id")]
@@ -88,8 +108,11 @@ namespace BaileysCSharp.Core.Types.Newsletters
             [JsonPropertyName("description")]
             public Description Description { get; set; }
 
-            //[JsonPropertyName("handle")]
-            //public object Handle { get; set; }
+            [JsonPropertyName("handle")]
+            public string? Handle { get; set; }
+
+            [JsonPropertyName("settings")]
+            public ThreadSettings? Settings { get; set; }
 
             [JsonPropertyName("invite")]
             public string Invite { get; set; }
@@ -108,6 +131,19 @@ namespace BaileysCSharp.Core.Types.Newsletters
 
             [JsonPropertyName("verification")]
             public string Verification { get; set; }
+        }
+
+        public class ThreadSettings
+        {
+            [JsonPropertyName("reaction_codes")]
+            public ReactionCodesSetting? ReactionCodes { get; set; }
+        }
+
+        public class ReactionCodesSetting
+        {
+            /// <summary>ALL, BASIC, NONE or BLOCKLIST.</summary>
+            [JsonPropertyName("value")]
+            public string? Value { get; set; }
         }
 
         public class ViewerMetadata

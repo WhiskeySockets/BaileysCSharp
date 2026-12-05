@@ -40,5 +40,9 @@ namespace BaileysCSharp.Core.Types.Messages
         public IList<string>? MessageStubParameters { get; set; }
         public MessageKey Key { get; set; }
         public bool? Starred { get; set; }
+        /// <summary>Baileys <c>pollUpdates</c>: decrypted votes for a poll creation message.</summary>
+        public IList<PollUpdate>? PollUpdates { get; set; }
+        /// <summary>Baileys <c>eventResponses</c>: decrypted responses to an event creation message.</summary>
+        public IList<EventResponse>? EventResponses { get; set; }
     }
 }

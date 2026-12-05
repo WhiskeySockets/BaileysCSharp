@@ -494,6 +494,8 @@ namespace BaileysCSharp.Core.Events
                 if (u.MessageStubType.HasValue) target.MessageStubType = u.MessageStubType.Value;
                 if (u.Status.HasValue) target.Status = u.Status.Value;
                 if (u.Starred.HasValue) target.Starred = u.Starred.Value;
+                if (u.PollUpdates != null) foreach (var poll in u.PollUpdates) PollEventUtils.UpdateMessageWithPollUpdate(target, poll);
+                if (u.EventResponses != null) foreach (var response in u.EventResponses) PollEventUtils.UpdateMessageWithEventResponse(target, response);
             }
 
             var s = update.Snapshot;
@@ -517,6 +519,8 @@ namespace BaileysCSharp.Core.Events
                 if (u.Status.HasValue) target.Update.Status = u.Status;
                 if (u.Starred.HasValue) target.Update.Starred = u.Starred;
                 if (u.Key != null) target.Update.Key = u.Key;
+                if (u.PollUpdates != null) target.Update.PollUpdates = [.. target.Update.PollUpdates ?? [], .. u.PollUpdates];
+                if (u.EventResponses != null) target.Update.EventResponses = [.. target.Update.EventResponses ?? [], .. u.EventResponses];
             }
             if (source.Snapshot != null)
                 target.Snapshot = source.Snapshot;

@@ -60,3 +60,9 @@ namespace BaileysCSharp.Core.Types.Newsletters
         public string Id { get; set; }
     }
 }
+
+namespace BaileysCSharp.Core.Types.Newsletters
+{
+    /// <summary>Baileys <c>{ subscribers: number }</c> result of <c>newsletterSubscribers</c>.</summary>
+    public record NewsletterSubscribersResult(int Subscribers);
+}

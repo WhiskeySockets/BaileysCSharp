@@ -22,6 +22,22 @@ namespace BaileysCSharp.Core.Types.Chats
         public const string Message = "label_message";
     }
 
+    /// <summary>Baileys <c>LabelActionBody</c> (Types/Label.ts): a label to create or edit.</summary>
+    public class LabelActionBody
+    {
+        public string Id { get; set; }
+        public string Name { get; set; }
+        public int Color { get; set; }
+        public int? PredefinedId { get; set; }
+        public bool Deleted { get; set; }
+    }
+
+    /// <summary>Baileys <c>addLabel</c> modification.</summary>
+    public class AddLabelChatModification : ChatModification
+    {
+        public LabelActionBody AddLabel { get; set; }
+    }
+
     public class AddChatLabelChatModification : ChatModification
     {
         public ChatLabelAssociationActionBody AddChatLabel { get; set; }

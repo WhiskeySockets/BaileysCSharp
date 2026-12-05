@@ -27,7 +27,7 @@ using Org.BouncyCastle.Asn1.X509;
 namespace BaileysCSharp.Core.Socket
 {
 
-    public abstract class MessagesSendSocket : GroupSocket
+    public abstract class MessagesSendSocket : NewsletterSocket
     {
         protected override void Dispose(bool disposing)
         {
@@ -369,6 +369,47 @@ namespace BaileysCSharp.Core.Socket
             return await MediaMessageUtil.GetWAUploadToServer(SocketConfig, stream, options, RefreshMediaConn);
         }
 
+
+        /// <summary>
+        /// Sends a message to a newsletter (channel). Baileys' <c>sendMessage</c> relays newsletter messages in the same path; C# keeps a
+        /// separate entry point (<see cref="SendMessage"/> rejects newsletter jids). Lives here because it relays and upserts the message.
+        /// </summary>
+        public async Task<WebMessageInfo?> SendNewsletterMessage(string jid, INewsletterMessageContent content)
+        {
+            var decoded = JidUtils.JidDecode(jid);
+            if (decoded?.Server != "newsletter")
+            {
+                throw new Exception($"{decoded?.Server} not supported");
+            }
+
+            var fullMsg = new WebMessageInfo()
+            {
+                Message = new Message() { },
+                Key = new MessageKey()
+                {
+                    FromMe = true,
+                    RemoteJid = jid,
+                    Participant = Creds.Me.ID,
+                    Id = GenerateMessageID()
+                }
+            };
+
+            if (content is NewsletterTextMessage text)
+            {
+                fullMsg.Message.ExtendedTextMessage = new Message.Types.ExtendedTextMessage()
+                {
+                    Text = text.Text,
+                };
+            }
+
+            await RelayMessage(jid, fullMsg.Message, new MessageRelayOptions()
+            {
+                MessageID = fullMsg.Key.Id,
+            });
+
+            await UpsertMessage(fullMsg, MessageEventType.Append);
+            return fullMsg;
+        }
 
         public async Task<WebMessageInfo?> SendMessage(string jid, IAnyMessageContent content, IMiscMessageGenerationOptions? options = null)
         {

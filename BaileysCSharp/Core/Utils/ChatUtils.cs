@@ -437,8 +437,7 @@ namespace BaileysCSharp.Core.Utils
             }
             else if (action?.ContactAction != null)
             {
-                var contact = new ContactModel() { ID = id, Name = action.ContactAction.FullName };
-                eV.Emit(EmitType.Upsert, contact);
+                SyncActionUtils.EmitSyncActionResults(eV, SyncActionUtils.ProcessContactAction(action.ContactAction, id));
             }
             else if (action?.PushNameSetting != null)
             {
@@ -484,13 +483,12 @@ namespace BaileysCSharp.Core.Utils
                     eV.Emit(EmitType.Delete, chat);
                 }
             }
-            else if (action?.LabelEditAction != null)
+            else
             {
-
-            }
-            else if (action?.LabelAssociationAction != null)
-            {
-
+                if (!SyncActionUtils.TryEmitSettingsAction(action, syncAction.Index, id, eV))
+                {
+                    logger?.Debug(new { id }, "unprocessable update");
+                }
             }
         }
     }

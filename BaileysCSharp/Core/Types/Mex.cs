@@ -25,7 +25,7 @@ namespace BaileysCSharp.Core.Types
     }
 
     /// <summary>
-    /// Baileys <c>QueryIds</c> (v7). The newsletter methods of <c>NewsletterSocket</c> keep their own, older ids; only the reachout timelock
+    /// Baileys <c>QueryIds</c> (v7). The newsletter methods of <c>NewsletterSocket</c> use these ids; the reachout timelock
     /// and message capping ids are used by the generic MEX code.
     /// </summary>
     public static class QueryIds
