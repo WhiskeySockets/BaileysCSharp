@@ -758,6 +758,32 @@ namespace BaileysCSharp.Core.Socket
             return result;
         }
 
+        /// <summary>Baileys <c>wamBuffer</c> (<c>publicWAMBuffer</c>): the analytics buffer callers fill; nothing is sent automatically.</summary>
+        public WAM.BinaryInfo WamBuffer { get; } = new();
+
+        /// <summary>Baileys <c>sendWAMBuffer</c>: uploads an encoded WAM buffer (see <see cref="WAM.WamEncoder.EncodeWAM"/>) to the stats endpoint.
+        /// Deviation from Baileys v7, which omits type="set" and gets no answer (verified live).</summary>
+        public Task<BinaryNode> SendWAMBuffer(byte[] wamBuffer)
+            => QueryAsync(BuildSendWAMBufferNode(wamBuffer, GenerateMessageTag(), (long)Math.Round(Time.GetUtcNow().ToUnixTimeMilliseconds() / 1000.0, MidpointRounding.AwayFromZero)));
+
+        internal static BinaryNode BuildSendWAMBufferNode(byte[] wamBuffer, string id, long unixSeconds)
+        {
+            return new BinaryNode("iq")
+            {
+                attrs = new Dictionary<string, string>
+                {
+                    { "to", S_WHATSAPP_NET },
+                    { "id", id },
+                    { "xmlns", "w:stats" },
+                    { "type", "set" }
+                },
+                content = new[]
+                {
+                    new BinaryNode("add") { attrs = new Dictionary<string, string> { { "t", unixSeconds.ToString() } }, content = wamBuffer }
+                }
+            };
+        }
+
         /// <summary>
         /// Baileys <c>executeUSyncQuery</c>: sends the usync IQ built from <paramref name="query"/> and parses the result with its protocols.
         /// Null when the response is not a <c>result</c>. Throws when the query has no protocol or the server answers with an error.

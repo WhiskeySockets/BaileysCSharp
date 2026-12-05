@@ -37,6 +37,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Resources\mimeTypes.json" />
+    <EmbeddedResource Include="Core\WAM\wam-constants.json" LogicalName="BaileysCSharp.Core.WAM.wam-constants.json" />
   </ItemGroup>
 
 </Project>
