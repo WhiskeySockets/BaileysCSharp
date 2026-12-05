@@ -121,7 +121,8 @@ namespace BaileysCSharp.Core.WABinary
             {"md-app-state", "App State" },
             {"product-catalog-image", "" },
             {"payment-bg-image", "Payment Background" },
-            {"ptv", "Video" }
+            {"ptv", "Video" },
+            {"biz-cover-photo", "Image" }
         };
 
     }

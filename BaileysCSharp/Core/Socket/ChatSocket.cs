@@ -42,9 +42,13 @@ namespace BaileysCSharp.Core.Socket
         /// <summary>The persisted index of tctoken storage ids (Baileys <c>tcTokenKnownJids</c>).</summary>
         protected TcTokenIndex TcTokens { get; }
 
+        /// <summary>Baileys <c>placeholderResendCache</c>: message ids with an outstanding placeholder resend request (see <see cref="PlaceholderResender"/>).</summary>
+        internal PlaceholderResendCache PlaceholderResends { get; }
+
         public ChatSocket([NotNull] SocketConfig config) : base(config)
         {
             processingMutex = new ProcessingMutex();
+            PlaceholderResends = new PlaceholderResendCache(config.TimeProvider);
             TcTokens = new TcTokenIndex(Keys, Logger, SocketConfig.TimeProvider);
             events["CB:presence"] = HandlePresenceUpdate;
             events["CB:chatstate"] = HandlePresenceUpdate;
@@ -199,7 +203,7 @@ namespace BaileysCSharp.Core.Socket
 
             var t2 = Task.Run(async () =>
             {
-                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV, Logger, Repository);
+                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV, Logger, Repository, PlaceholderResends);
             });
             await Task.WhenAll(t1, t2);
             if (historyMsg?.HasProgress ?? false)

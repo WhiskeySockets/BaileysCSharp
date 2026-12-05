@@ -43,7 +43,7 @@ namespace BaileysCSharp.Tests.Utils
             Assert.That(() => { MediaMessageUtil.HkdfInfoKey("hologram"); }, Throws.TypeOf<KeyNotFoundException>());
         }
 
-        [Test, Ignore("Known bug: Constants.MEDIA_HKDF_KEY_MAPPING lacks 'biz-cover-photo' (-> 'Image'), present in Baileys v7.")]
+        [Test]
         public void HkdfInfoKey_BizCoverPhoto()
         {
             Assert.That(System.Text.Encoding.UTF8.GetString(MediaMessageUtil.HkdfInfoKey("biz-cover-photo")), Is.EqualTo("WhatsApp Image Keys"));

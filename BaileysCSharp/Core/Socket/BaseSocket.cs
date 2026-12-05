@@ -720,6 +720,32 @@ namespace BaileysCSharp.Core.Socket
         }
 
         /// <summary>
+        /// Baileys <c>executeWMexQuery</c>: runs a GraphQL-over-IQ (<c>w:mex</c>) query and returns <c>data[dataPath]</c> (see
+        /// <see cref="WMexUtil.ExecuteWMexQuery{T}"/>). Throws a <see cref="Boom"/> for GraphQL errors and unexpected responses.
+        /// </summary>
+        public Task<T?> ExecuteWMexQuery<T>(object? variables, string queryId, string dataPath, System.Text.Json.JsonSerializerOptions? options = null)
+            => WMexUtil.ExecuteWMexQuery<T>(variables, queryId, dataPath, node => Query(node), GenerateMessageTag, options);
+
+        /// <summary>
+        /// Baileys <c>fetchAccountReachoutTimelock</c>: fetches the account's restriction state (while active WhatsApp prevents outgoing messages
+        /// and calls) and emits it as <c>connection.update</c> <c>reachoutTimeLock</c>.
+        /// </summary>
+        public async Task<ReachoutTimelockState> FetchAccountReachoutTimelock()
+        {
+            var queryResult = await ExecuteWMexQuery<ReachoutTimelockFetchResult>(new Dictionary<string, object?>(), QueryIds.REACHOUT_TIMELOCK, XWAPaths.xwa2_fetch_account_reachout_timelock).ConfigureAwait(false);
+            var result = ReachoutTimelockFetchResult.ToState(queryResult);
+            EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate { ReachoutTimeLock = result });
+            return result;
+        }
+
+        /// <summary>Baileys <c>fetchNewChatMessageCap</c>: the account's new chat limits (quota and usage).</summary>
+        public Task<NewChatMessageCapInfo?> FetchNewChatMessageCap()
+            => ExecuteWMexQuery<NewChatMessageCapInfo>(
+                new Dictionary<string, object?> { ["input"] = new Dictionary<string, object?> { ["type"] = "INDIVIDUAL_NEW_CHAT_MSG" } },
+                QueryIds.MESSAGE_CAPPING_INFO,
+                XWAPaths.xwa2_message_capping_info);
+
+        /// <summary>
         /// Baileys <c>pnFromLIDUSync</c>: asks the server for the LIDs of phone-number jids (usync <c>lid</c> protocol, background context).
         /// This is the network fallback of <see cref="LidMappingStore"/>.
         /// </summary>

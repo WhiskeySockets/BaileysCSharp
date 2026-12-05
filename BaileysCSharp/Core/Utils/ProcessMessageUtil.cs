@@ -23,6 +23,40 @@ namespace BaileysCSharp.Core.Utils
 {
     public class ProcessMessageUtil
     {
+        /// <summary>
+        /// Baileys <c>process-message.ts</c> placeholder resend handling: decodes the message the phone sent back and, when the original message's
+        /// metadata was cached (LID details, timestamps, push name, ...), applies the recovered content and timestamp onto it. The cache entry is
+        /// consumed, which also resolves a request that is still waiting to be sent.
+        /// </summary>
+        internal static WebMessageInfo PlaceholderResendResponse(byte[] webMessageInfoBytes, PlaceholderResendCache? cache)
+        {
+            var webMessageInfo = WebMessageInfo.Parser.ParseFrom(webMessageInfoBytes);
+            var msgId = webMessageInfo.Key?.Id;
+
+            WebMessageInfo? cachedData = null;
+            if (!string.IsNullOrEmpty(msgId) && cache != null)
+            {
+                cache.TryGet(msgId, out cachedData);
+                cache.Remove(msgId);
+            }
+
+            if (cachedData == null)
+            {
+                return webMessageInfo;
+            }
+
+            // apply the decoded message content onto the cached metadata (preserves LID etc.)
+            var finalMsg = cachedData.Clone();
+            if (cachedData.Key != null) finalMsg.Key = cachedData.Key.CloneWithExtras();
+            finalMsg.Message = webMessageInfo.Message;
+            if (webMessageInfo.HasMessageTimestamp)
+            {
+                finalMsg.MessageTimestamp = webMessageInfo.MessageTimestamp;
+            }
+
+            return finalMsg;
+        }
+
         public static void CleanMessage(WebMessageInfo message, string meId)
         {
             message.Key.RemoteJid = JidUtils.JidNormalizedUser(message.Key.RemoteJid);
@@ -48,7 +82,7 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, DefaultLogger? logger = null, SignalRepository? repository = null)
+        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, DefaultLogger? logger = null, SignalRepository? repository = null, PlaceholderResendCache? placeholderResendCache = null)
         {
             var meId = creds.Me.ID;
             var chat = new ChatModel()
@@ -146,18 +180,29 @@ namespace BaileysCSharp.Core.Utils
                         chat.EphemeralSettingTimestamp = message.MessageTimestamp;
                         chat.EphemeralExpiration = protocolMsg.EphemeralExpiration;
                         break;
-                    case Message.Types.ProtocolMessage.Types.Type.PeerDataOperationRequestMessage:
+                    case Message.Types.ProtocolMessage.Types.Type.PeerDataOperationRequestResponseMessage:
                         var response = protocolMsg.PeerDataOperationRequestResponseMessage;
                         if (response != null)
                         {
-                            var peerDataOperationResult = response.PeerDataOperationResult;
-                            foreach (var result in peerDataOperationResult)
+                            // TODO: IMPLEMENT HISTORY SYNC ETC (sticker uploads etc.), as upstream.
+                            foreach (var result in response.PeerDataOperationResult)
                             {
-                                var retryResponse = result.PlaceholderMessageResendResponse;
-                                if (retryResponse != null)
+                                var retryResponse = result?.PlaceholderMessageResendResponse;
+                                if (retryResponse == null || retryResponse.WebMessageInfoBytes.IsEmpty)
                                 {
-                                    var webMessageInfo = WebMessageInfo.Parser.ParseFrom(retryResponse.WebMessageInfoBytes);
-                                    ev.Emit(EmitType.Update, new MessageEventModel(MessageEventType.Update, webMessageInfo));
+                                    continue;
+                                }
+
+                                try
+                                {
+                                    var finalMsg = PlaceholderResendResponse(retryResponse.WebMessageInfoBytes.ToByteArray(), placeholderResendCache);
+                                    logger?.Debug(new { msgId = finalMsg.Key?.Id, requestId = response.StanzaId }, "received placeholder resend");
+
+                                    ev.Emit(BaileysEvents.MessagesUpsert, new MessageEventModel(MessageEventType.Notify, finalMsg) { RequestId = response.HasStanzaId ? response.StanzaId : null });
+                                }
+                                catch (Exception ex) when (ex is not OperationCanceledException)
+                                {
+                                    logger?.Warn(new { ex.Message, stanzaId = response.StanzaId }, "failed to decode placeholder resend response");
                                 }
                             }
                         }

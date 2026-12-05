@@ -37,6 +37,7 @@ namespace BaileysCSharp.Core.Events.Stores
                 IsNewLogin = current.IsNewLogin,
                 IsOnline = current.IsOnline,
                 ReceivedPendingNotifications = current.ReceivedPendingNotifications,
+                ReachoutTimeLock = current.ReachoutTimeLock,
                 LastDisconnect = current.LastDisconnect,
                 QR = item.HasQr ? item.Qr : null,
             };

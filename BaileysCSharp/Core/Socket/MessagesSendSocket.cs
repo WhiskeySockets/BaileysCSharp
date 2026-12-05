@@ -438,7 +438,8 @@ namespace BaileysCSharp.Core.Socket
 
         }
 
-        public async Task RelayMessage(string jid, Message message, IMessageRelayOptions options)
+        /// <summary>Baileys <c>relayMessage</c>: encrypts and sends <paramref name="message"/>; returns the message id.</summary>
+        public async Task<string> RelayMessage(string jid, Message message, IMessageRelayOptions options)
         {
             var meId = Creds.Me.ID;
             var shouldIncludeDeviceIdentity = false;
@@ -677,12 +678,24 @@ namespace BaileysCSharp.Core.Socket
 
             if (participants.Count > 0)
             {
-                binaryNodeContent.Add(new BinaryNode()
+                if (IsPeerCategory(options))
                 {
-                    tag = "participants",
-                    attrs = { },
-                    content = participants.ToArray()
-                });
+                    // peer messages carry the single <enc> node directly instead of a participants list
+                    var peerNode = PeerEncNode(participants);
+                    if (peerNode != null)
+                    {
+                        binaryNodeContent.Add(peerNode);
+                    }
+                }
+                else
+                {
+                    binaryNodeContent.Add(new BinaryNode()
+                    {
+                        tag = "participants",
+                        attrs = { },
+                        content = participants.ToArray()
+                    });
+                }
             }
 
             var stanza = new BinaryNode()
@@ -756,6 +769,11 @@ namespace BaileysCSharp.Core.Socket
                 binaryNodeContent.Add(new BinaryNode("tctoken", tcTokenBuffer));
             }
 
+            if (options.AdditionalNodes is { Count: > 0 })
+            {
+                binaryNodeContent.AddRange(options.AdditionalNodes);
+            }
+
             stanza.content = binaryNodeContent.ToArray();
 
             //TODO: Button Type
@@ -779,7 +797,50 @@ namespace BaileysCSharp.Core.Socket
                 RetryManager.AddRecentMessage(destinationJid, options.MessageID, message);
             }
             }, meId);
+
+            return options.MessageID;
         }
+
+        private static bool IsPeerCategory(IMessageRelayOptions options)
+            => options.AdditionalAttributes != null && options.AdditionalAttributes.TryGetValue("category", out var category) && category == "peer";
+
+        /// <summary>Baileys: <c>participants[0]?.content?.[0]</c>, the encrypted payload of the first participant.</summary>
+        internal static BinaryNode? PeerEncNode(IReadOnlyList<BinaryNode> participants)
+            => participants.Count > 0 && participants[0].content is BinaryNode[] { Length: > 0 } children ? children[0] : null;
+
+        /// <summary>
+        /// Baileys <c>sendPeerDataOperationMessage</c>: wraps <paramref name="pdoMessage"/> in a protocol message and sends it to our own primary
+        /// device (category <c>peer</c>, <c>push_priority</c> <c>high_force</c>, <c>meta appdata=default</c>). Returns the message id.
+        /// </summary>
+        public async Task<string> SendPeerDataOperationMessage(Message.Types.PeerDataOperationRequestMessage pdoMessage)
+        {
+            if (string.IsNullOrEmpty(Creds?.Me?.ID))
+            {
+                throw new Boom("Not authenticated");
+            }
+
+            var meJid = JidNormalizedUser(Creds.Me.ID);
+            return await RelayMessage(meJid, BuildPeerDataOperationMessage(pdoMessage), BuildPeerRelayOptions()).ConfigureAwait(false);
+        }
+
+        internal static Message BuildPeerDataOperationMessage(Message.Types.PeerDataOperationRequestMessage pdoMessage) => new()
+        {
+            ProtocolMessage = new Message.Types.ProtocolMessage
+            {
+                PeerDataOperationRequestMessage = pdoMessage,
+                Type = Message.Types.ProtocolMessage.Types.Type.PeerDataOperationRequestMessage,
+            },
+        };
+
+        internal static MessageRelayOptions BuildPeerRelayOptions() => new()
+        {
+            AdditionalAttributes = new Dictionary<string, string>
+            {
+                ["category"] = "peer",
+                ["push_priority"] = "high_force",
+            },
+            AdditionalNodes = [new BinaryNode("meta") { attrs = { ["appdata"] = "default" } }],
+        };
 
         private byte[] EncodeNewsletterMessage(Message patched)
         {

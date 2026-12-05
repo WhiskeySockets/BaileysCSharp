@@ -44,10 +44,23 @@ namespace BaileysCSharp.Core.Socket
         // retry requests are sent one at a time, each followed by RetryRequestDelayMs (Baileys retryMutex)
         private readonly ProcessingMutex retryMutex = new ProcessingMutex();
         private readonly OfflineNodeProcessor offlineNodeProcessor;
+        private readonly PlaceholderResender placeholderResender;
+        private readonly MexNotificationHandler mexNotifications;
 
         protected MessagesReceiveSocket([NotNull] SocketConfig config) : base(config)
         {
             identityAssertDebounce = new IdentityDebounceCache(config.TimeProvider);
+            placeholderResender = new PlaceholderResender(
+                PlaceholderResends,
+                SendPeerDataOperationMessage,
+                () => !string.IsNullOrEmpty(Creds?.Me?.ID),
+                config.TimeProvider,
+                Logger);
+            mexNotifications = new MexNotificationHandler(
+                Ev,
+                Logger,
+                config.TimeProvider,
+                mappings => Repository.LidMapping.StoreLidPnMappingsAsync(mappings));
             events["CB:message"] = node => ProcessNode(OfflineNodeTypes.Message, node, "processing message", HandleMessage);
             events["CB:call"] = node => ProcessNode(OfflineNodeTypes.Call, node, "handling call", HandleCall);
             events["CB:receipt"] = node => ProcessNode(OfflineNodeTypes.Receipt, node, "handling receipt", HandleReceipt);
@@ -155,7 +168,7 @@ namespace BaileysCSharp.Core.Socket
         /// Baileys <c>handleBadAck</c>: an ack carrying an <c>error</c> means the server (or a device) rejected the message, which is
         /// reported as a <c>messages.update</c> with status ERROR. The phash resend is disabled like upstream (it loops).
         /// </summary>
-        private Task HandleBadAck(BinaryNode node)
+        private async Task HandleBadAck(BinaryNode node)
         {
             var key = new MessageKey()
             {
@@ -167,7 +180,7 @@ namespace BaileysCSharp.Core.Socket
             var error = node.getattr("error");
             if (error == null)
             {
-                return Task.CompletedTask;
+                return;
             }
 
             var isReachoutTimelocked = error == NackReasons.SenderReachoutTimelocked.ToString();
@@ -184,7 +197,16 @@ namespace BaileysCSharp.Core.Socket
             }
             else if (isReachoutTimelocked)
             {
-                // TODO(M6): fetchAccountReachoutTimelock
+                // the user is temporarily restricted: fetch the current restriction details
+                try
+                {
+                    await FetchAccountReachoutTimelock().ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Warn(new { ex.Message }, "failed to fetch reachout timelock");
+                }
+
                 Logger.Warn(new { node.attrs }, "received error in ack");
             }
             else
@@ -205,7 +227,64 @@ namespace BaileysCSharp.Core.Socket
                     },
                 },
             });
-            return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// Baileys <c>fetchMessageHistory</c>: asks our primary device for <paramref name="count"/> messages older than the given one. The messages
+        /// arrive as a history sync (<c>messaging-history.set</c> with the returned peer message id as <c>peerDataRequestSessionId</c>).
+        /// </summary>
+        public Task<string> FetchMessageHistory(int count, MessageKey oldestMsgKey, long oldestMsgTimestampMs)
+            => placeholderResender.FetchMessageHistoryAsync(count, oldestMsgKey, oldestMsgTimestampMs);
+
+        /// <summary>
+        /// Baileys <c>requestPlaceholderResend</c>: asks our primary device for the content of a message we could not decrypt. Null when it was
+        /// already requested, <c>"RESOLVED"</c> when the message arrived during the 2 s wait, else the peer message id (the <c>requestId</c> of the
+        /// <c>messages.upsert</c> that carries the recovered message). Gives up after 8 s without a response.
+        /// </summary>
+        public Task<string?> RequestPlaceholderResend(MessageKey messageKey, WebMessageInfo? msgData = null)
+            => placeholderResender.RequestAsync(messageKey, msgData);
+
+        /// <summary>
+        /// Placeholder resend for a message that arrived without payload (Baileys <c>handleMessage</c>): fire-and-forget; the cached metadata lets
+        /// the response handler keep what the phone omits, and the request id is published on the stub as <c>messageStubParameters[1]</c>.
+        /// </summary>
+        private void StartPlaceholderResend(WebMessageInfo msg)
+        {
+            var key = msg.Key!;
+            var cleanKey = new MessageKey { RemoteJid = key.RemoteJid, FromMe = key.FromMe, Id = key.Id };
+            if (!string.IsNullOrEmpty(key.Participant)) cleanKey.Participant = key.Participant;
+
+            // the original metadata, so the PDO response handler can preserve key fields (LID details etc.) the phone may omit
+            var msgData = new WebMessageInfo { Key = key.CloneWithExtras() };
+            if (msg.HasMessageTimestamp) msgData.MessageTimestamp = msg.MessageTimestamp;
+            if (msg.HasPushName) msgData.PushName = msg.PushName;
+            if (msg.HasParticipant) msgData.Participant = msg.Participant;
+            if (msg.HasVerifiedBizName) msgData.VerifiedBizName = msg.VerifiedBizName;
+
+            var stubKey = key.CloneWithExtras();
+            _ = DetachedTask.Run(async () =>
+            {
+                try
+                {
+                    var requestId = await RequestPlaceholderResend(cleanKey, msgData).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(requestId) && requestId != PlaceholderResender.Resolved)
+                    {
+                        Logger.Debug(new { msgId = stubKey.Id, requestId }, "requested placeholder resend for unavailable message");
+                        EV.Emit(BaileysEvents.MessagesUpdate, (IReadOnlyList<MessageUpdate>)new List<MessageUpdate>
+                        {
+                            new MessageUpdate
+                            {
+                                Key = stubKey,
+                                Update = new MessageUpdateModel { Key = stubKey, MessageStubParameters = [NoMessageFoundErrorText, requestId] },
+                            },
+                        });
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Warn(new { ex.Message, msgId = stubKey.Id }, "failed to request placeholder resend for unavailable message");
+                }
+            });
         }
 
         // 463 recoveries in flight by contact jid (Baileys inFlight463Recoveries)
@@ -400,6 +479,9 @@ namespace BaileysCSharp.Core.Socket
 
             switch (nodeType)
             {
+                case "mex":
+                    await mexNotifications.HandleAsync(node).ConfigureAwait(false);
+                    break;
                 case "privacy_token":
                     await HandlePrivacyTokenNotification(node).ConfigureAwait(false);
                     break;
@@ -1098,9 +1180,8 @@ namespace BaileysCSharp.Core.Socket
 
                         if (msg.Msg.MessageStubParameters.FirstOrDefault() == NoMessageFoundErrorText)
                         {
-                            // Message arrived without encryption (e.g. CTWA ads messages). Baileys requests the content from the phone
-                            // (placeholder resend, PDO) here.
-                            // TODO(M6): placeholder resend; until then these fall through to the retry request below.
+                            // Message arrived without encryption (e.g. CTWA ads messages).
+                            // Check if this is eligible for placeholder resend (matching WA Web filters).
                             var unavailableType = GetBinaryNodeChild(node, "unavailable")?.getattr("type");
                             if (unavailableType is "bot_unavailable_fanout" or "hosted_unavailable_fanout" or "view_once_unavailable_fanout")
                             {
@@ -1117,44 +1198,54 @@ namespace BaileysCSharp.Core.Socket
                                 await SendMessageAckAsync(node).ConfigureAwait(false);
                                 return;
                             }
-                        }
 
-                        // skip retry for expired status messages (>24h old)
-                        if (JidUtils.IsJidStatusBroadcast(msgKey.RemoteJid) && messageAge > StatusExpirySeconds)
-                        {
-                            Logger.Debug(new { msgId = msgKey.Id, messageAge, remoteJid = msgKey.RemoteJid }, "skipping retry for expired status message");
+                            // Request the real content from the phone via placeholder resend PDO. The CIPHERTEXT stub is upserted as the
+                            // placeholder (like WA Web's processPlaceholderMsg) and the request id goes to messageStubParameters[1], so
+                            // consumers can correlate it with the PDO response (messages.upsert requestId).
+                            StartPlaceholderResend(msg.Msg);
                             acked = true;
                             await SendMessageAckAsync(node).ConfigureAwait(false);
-                            return;
+                            // no return: falls through to the upsert so the stub is emitted
                         }
-
-                        Logger.Debug("[handleMessage] Attempting retry request for failed decryption");
-
-                        // WAWeb only retry-receipts here; the server emits PreKeyLow if prekeys run low
-                        await retryMutex.RunAsync(async () =>
+                        else
                         {
-                            try
+                            // skip retry for expired status messages (>24h old)
+                            if (JidUtils.IsJidStatusBroadcast(msgKey.RemoteJid) && messageAge > StatusExpirySeconds)
                             {
-                                if (!IsConnected)
-                                {
-                                    Logger.Debug(new { node }, "Connection closed, skipping retry");
-                                    return;
-                                }
-
-                                await SendRetryRequest(node, encNode == null).ConfigureAwait(false);
-                                if (SocketConfig.RetryRequestDelayMs > 0)
-                                {
-                                    await Task.Delay(TimeSpan.FromMilliseconds(SocketConfig.RetryRequestDelayMs), SocketConfig.TimeProvider).ConfigureAwait(false);
-                                }
-                            }
-                            catch (Exception ex)
-                            {
-                                Logger.Error(new { ex.Message }, "Failed to send retry");
+                                Logger.Debug(new { msgId = msgKey.Id, messageAge, remoteJid = msgKey.RemoteJid }, "skipping retry for expired status message");
+                                acked = true;
+                                await SendMessageAckAsync(node).ConfigureAwait(false);
+                                return;
                             }
 
-                            acked = true;
-                            await SendMessageAckAsync(node, NackReasons.UnhandledError).ConfigureAwait(false);
-                        }).ConfigureAwait(false);
+                            Logger.Debug("[handleMessage] Attempting retry request for failed decryption");
+
+                            // WAWeb only retry-receipts here; the server emits PreKeyLow if prekeys run low
+                            await retryMutex.RunAsync(async () =>
+                            {
+                                try
+                                {
+                                    if (!IsConnected)
+                                    {
+                                        Logger.Debug(new { node }, "Connection closed, skipping retry");
+                                        return;
+                                    }
+
+                                    await SendRetryRequest(node, encNode == null).ConfigureAwait(false);
+                                    if (SocketConfig.RetryRequestDelayMs > 0)
+                                    {
+                                        await Task.Delay(TimeSpan.FromMilliseconds(SocketConfig.RetryRequestDelayMs), SocketConfig.TimeProvider).ConfigureAwait(false);
+                                    }
+                                }
+                                catch (Exception ex)
+                                {
+                                    Logger.Error(new { ex.Message }, "Failed to send retry");
+                                }
+
+                                acked = true;
+                                await SendMessageAckAsync(node, NackReasons.UnhandledError).ConfigureAwait(false);
+                            }).ConfigureAwait(false);
+                        }
                     }
                     else
                     {
@@ -1285,8 +1376,24 @@ namespace BaileysCSharp.Core.Socket
                 }
             }
 
-            // TODO(M6): for retryCount <= 2 Baileys also schedules a phone request (requestPlaceholderResend, PDO) through
-            // RetryManager.SchedulePhoneRequest; the placeholder resend itself is not ported yet.
+            if (retryCount <= 2)
+            {
+                // ask our phone for the message as well, after a delay (whatsmeow does the same)
+                var phoneRequestKey = MessageDecoder.DecryptMessageNode(node, Creds.Me.ID, Creds.Me.LID, Repository, Logger).Msg.Key!;
+
+                RetryManager.SchedulePhoneRequest(msgId, async () =>
+                {
+                    try
+                    {
+                        var requestId = await RequestPlaceholderResend(phoneRequestKey).ConfigureAwait(false);
+                        Logger.Debug($"sendRetryRequest: requested placeholder resend ({requestId}) for message {msgId} (scheduled)");
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Logger.Warn(new { ex.Message, msgId }, "failed to send scheduled phone request");
+                    }
+                });
+            }
 
             var deviceIdentity = ValidateConnectionUtil.EncodeSignedDeviceIdentity(Creds.Account, true);
 

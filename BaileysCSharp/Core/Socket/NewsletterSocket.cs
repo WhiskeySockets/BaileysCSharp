@@ -80,54 +80,25 @@ namespace BaileysCSharp.Core.Socket
 
         }
 
-        private async Task<BinaryNode> NewsletterWMexQuery(string queryId, INewsletterVariable? input = null)
+        private static readonly JsonSerializerOptions NewsletterJsonOptions = new()
         {
-            var query = new WMexQuery { Variables = input };
-            var result = await NewsletterQuery(queryId, query);
-            return result;
-        }
+            Converters =
+            {
+                new InterfaceConverter<INewsletterInputParams>(),
+                new InterfaceConverter<INewsletterVariable>(),
+            },
+            DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+        };
 
-
-        private async Task<BinaryNode> NewsletterQuery(string queryId, object? input = null)
+        /// <summary>
+        /// Sends a newsletter MEX query (the generic <c>w:mex</c> request of <see cref="WMexUtil"/> with the newsletter JSON options) and returns
+        /// the raw response; the callers read <c>result</c> and keep their lenient handling of missing data. See <see cref="BaseSocket.ExecuteWMexQuery{T}"/>
+        /// for the strict variant.
+        /// </summary>
+        private Task<BinaryNode> NewsletterWMexQuery(string queryId, INewsletterVariable? input = null)
         {
-            var newsletterRequest = JsonSerializer.Serialize(input, new JsonSerializerOptions()
-            {
-                Converters =
-                {
-                    new InterfaceConverter<INewsletterInputParams>(),
-                    new InterfaceConverter<INewsletterVariable>(),
-                },
-                DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-            });
-            var buffer = Encoding.UTF8.GetBytes(newsletterRequest);
-            var node = new BinaryNode()
-            {
-                tag = "iq",
-                attrs =
-                {
-                    { "id", GenerateMessageTag() },
-                    { "to", S_WHATSAPP_NET },
-                    { "type", "get" },
-                    { "xmlns", "w:mex" }
-                },
-                content = new BinaryNode[]
-                {
-                    new BinaryNode()
-                    {
-                        tag = "query",
-                        attrs =
-                        {
-                            {"query_id", queryId }
-                        },
-                        content = buffer
-                    }
-                }
-            };
-            var result = await Query(node);
-            return result;
+            return Query(WMexUtil.BuildQueryNode(input, queryId, GenerateMessageTag(), NewsletterJsonOptions));
         }
-
-
 
         private async Task<BinaryNode> NewsletterQuery(string jid, string type, BinaryNode[] content)
         {

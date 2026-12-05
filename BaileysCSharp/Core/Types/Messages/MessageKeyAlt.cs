@@ -18,5 +18,17 @@ namespace Proto
         public string? RemoteJidUsername { get; set; }
 
         public string? ParticipantUsername { get; set; }
+
+        /// <summary><see cref="Clone"/> plus the non-wire fields it does not copy.</summary>
+        public MessageKey CloneWithExtras()
+        {
+            var clone = Clone();
+            clone.RemoteJidAlt = RemoteJidAlt;
+            clone.ParticipantAlt = ParticipantAlt;
+            clone.AddressingMode = AddressingMode;
+            clone.RemoteJidUsername = RemoteJidUsername;
+            clone.ParticipantUsername = ParticipantUsername;
+            return clone;
+        }
     }
 }

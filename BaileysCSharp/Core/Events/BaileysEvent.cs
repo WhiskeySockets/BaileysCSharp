@@ -95,6 +95,8 @@ namespace BaileysCSharp.Core.Events
         public bool? IsNewLogin { get; set; }
         public bool? ReceivedPendingNotifications { get; set; }
         public bool? IsOnline { get; set; }
+        /// <summary>Baileys <c>reachoutTimeLock</c>: the account's restriction state.</summary>
+        public ReachoutTimelockState? ReachoutTimeLock { get; set; }
 
         public bool HasQr { get; private set; }
 
@@ -118,6 +120,7 @@ namespace BaileysCSharp.Core.Events
             if (IsOnline.HasValue) state.IsOnline = IsOnline;
             if (ReceivedPendingNotifications.HasValue) state.ReceivedPendingNotifications = ReceivedPendingNotifications.Value;
             if (LastDisconnect != null) state.LastDisconnect = LastDisconnect;
+            if (ReachoutTimeLock != null) state.ReachoutTimeLock = ReachoutTimeLock;
         }
     }
 
@@ -210,7 +213,8 @@ namespace BaileysCSharp.Core.Events
 
     public sealed record NewsletterSettingsUpdate(string Id, object? Update);
 
-    public sealed record MessageCappingUpdate(object? Info);
+    /// <summary><c>message-capping.update</c>: the payload is Baileys' <c>NewChatMessageCapInfo</c>.</summary>
+    public sealed record MessageCappingUpdate(NewChatMessageCapInfo Info);
 
     public sealed record ChatLock(string Id, bool Locked);
 

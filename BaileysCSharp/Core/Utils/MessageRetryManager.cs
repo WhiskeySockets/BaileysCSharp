@@ -283,7 +283,8 @@ namespace BaileysCSharp.Core.Utils
                 CancelPendingPhoneRequestLocked(messageId);
 
                 ITimer? timer = null;
-                timer = _time.CreateTimer(_ =>
+                // the timer must not carry the caller's AsyncLocal key-store transaction into the callback
+                timer = DetachedTask.CreateTimer(_time, _ =>
                 {
                     lock (_gate)
                     {
@@ -294,7 +295,7 @@ namespace BaileysCSharp.Core.Utils
                     }
                     timer?.Dispose();
                     _ = RunPhoneRequestAsync(messageId, callback);
-                }, null, wait, Timeout.InfiniteTimeSpan);
+                }, wait);
                 _pendingPhoneRequests[messageId] = timer;
             }
             _logger.Debug($"Scheduled phone request for message {messageId} with {(int)wait.TotalMilliseconds}ms delay");

@@ -24,6 +24,9 @@ namespace BaileysCSharp.Core.Exceptions
 
         public int StatusCode { get; set; }
         public Dictionary<string, string> Data { get; set; }
+
+        /// <summary>Baileys <c>data</c> when it is not a string map (for example the first GraphQL error of a MEX query, or the response node).</summary>
+        public object? Payload { get; set; }
     }
 
     [Serializable]
