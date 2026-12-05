@@ -34,13 +34,17 @@ namespace BaileysCSharp.Core.Socket
             if (disposing)
             {
                 RetryManager.Dispose();
+                UserDevices.Dispose();
             }
         }
 
         public MediaConnInfo CurrentMedia { get; set; }
 
-        // usync device lists (Baileys userDevicesCache, DEFAULT_CACHE_TTLS.USER_DEVICES = 5 min)
-        private readonly TtlSignalCache userDevicesCache = new TtlSignalCache();
+        /// <summary>usync device lists (Baileys <c>userDevicesCache</c> + <c>devicesMutex</c>, 5 min TTL), also updated by device notifications.</summary>
+        protected internal UserDevicesCache UserDevices { get; }
+
+        // tctoken storage ids with an issuance in flight (Baileys inFlightTcTokenIssuance), so rapid sends do not issue twice
+        private readonly HashSet<string> inFlightTcTokenIssuance = new(StringComparer.Ordinal);
 
         /// <summary>Retry counters and the recent-sent-messages cache (Baileys <c>messageRetryManager</c>).</summary>
         protected MessageRetryManager RetryManager { get; }
@@ -48,16 +52,25 @@ namespace BaileysCSharp.Core.Socket
         public MessagesSendSocket([NotNull] SocketConfig config) : base(config)
         {
             RetryManager = new MessageRetryManager(config.Logger, config.MaxMsgRetryCount, config.TimeProvider);
+            UserDevices = new UserDevicesCache(config.TimeProvider, config.Logger);
         }
 
+        /// <summary>The wire jid of a device: its own jid when known, else user and device on the server of the conversation.</summary>
+        internal static string DeviceJid(JidWithDevice device, bool isLid)
+            => device is DeviceWithJid { Jid.Length: > 0 } withJid
+                ? withJid.Jid
+                : JidEncode(device.User, isLid ? "lid" : "s.whatsapp.net", device.Device);
+
         /// <summary>
-        /// Baileys <c>getUSyncDevices</c>: the devices of the given users from the cache or a usync query (device + LID protocols, message
-        /// context). Also learns LID mappings from the response (stored, and PN sessions of newly mapped users move to the LID address)
-        /// and persists the <c>device-list</c> key used by session migration. Hosted (Cloud API) devices are not returned.
+        /// Baileys <c>getUSyncDevices</c>: the devices of the given users from the cache (5 minute TTL, kept current by device notifications)
+        /// or a usync query (device + LID protocols, message context). Jids that already name a device are returned as is. Also learns LID
+        /// mappings from the response (stored, and PN sessions of newly mapped users move to the LID address) and persists the
+        /// <c>device-list</c> key used by session migration. Devices of users requested by LID carry LID jids. Hosted (Cloud API) devices
+        /// are not returned.
         /// </summary>
-        private async Task<List<JidWithDevice>> GetUSyncDevices(string[] jids, bool useCache, bool ignoreZeroDevices)
+        internal async Task<List<DeviceWithJid>> GetUSyncDevices(string[] jids, bool useCache, bool ignoreZeroDevices)
         {
-            var deviceResults = new List<JidWithDevice>();
+            var deviceResults = new List<DeviceWithJid>();
             if (!useCache)
             {
                 Logger.Debug("not using cache for devices");
@@ -66,25 +79,41 @@ namespace BaileysCSharp.Core.Socket
             var toFetch = new List<string>();
             foreach (var jid in jids)
             {
-                var user = JidDecode(jid).User;
-                var normalJid = JidNormalizedUser(jid);
-
-                userDevicesCache.TryGet(user, out var cached);
-                var devices = cached as JidWithDevice[];
-                if (devices != null && devices.Length > 0 && useCache)
+                var decoded = JidDecode(jid);
+                var user = decoded?.User;
+                if (decoded?.Device != null && !string.IsNullOrEmpty(user))
                 {
-                    deviceResults.AddRange(devices);
+                    // explicit device: nothing to look up
+                    deviceResults.Add(DeviceWithJid.From(decoded));
+                    continue;
+                }
+
+                if (string.IsNullOrEmpty(user)) continue;
+
+                if (useCache && UserDevices.TryGet(user, out var cached))
+                {
+                    deviceResults.AddRange(cached.Select(d => DeviceWithJid.From(d)));
                     Logger.Trace(new { user }, "using cache for devices");
                 }
                 else
                 {
-                    toFetch.Add(normalJid);
+                    toFetch.Add(JidNormalizedUser(jid));
                 }
             }
 
             if (toFetch.Count == 0)
             {
                 return deviceResults;
+            }
+
+            var requestedLidUsers = new HashSet<string>();
+            foreach (var jid in toFetch)
+            {
+                if (IsLidUser(jid) || IsHostedLidUser(jid))
+                {
+                    var user = JidDecode(jid)?.User;
+                    if (user != null) requestedLidUsers.Add(user);
+                }
             }
 
             var query = new USyncQuery().WithContext("message").WithDeviceProtocol().WithLidProtocol();
@@ -119,23 +148,29 @@ namespace BaileysCSharp.Core.Socket
             }
 
             var extracted = ExtractDeviceJids(result.List, Creds.Me.ID, Creds.Me.LID, ignoreZeroDevices);
-            var deviceMap = new Dictionary<string, List<JidWithDevice>>();
+            var deviceMap = new Dictionary<string, List<FullJid>>();
 
             foreach (var item in extracted)
             {
                 if (!deviceMap.TryGetValue(item.User, out var list))
                 {
-                    deviceMap[item.User] = list = new List<JidWithDevice>();
+                    deviceMap[item.User] = list = new List<FullJid>();
                 }
 
                 list.Add(item);
-                deviceResults.Add(item);
             }
 
-            foreach (var item in deviceMap)
+            // process each user's devices as a group; users requested by LID keep the LID server
+            foreach (var (user, userDevices) in deviceMap)
             {
-                userDevicesCache.Set(item.Key, item.Value.ToArray());
+                var isLidUser = requestedLidUsers.Contains(user);
+                foreach (var item in userDevices)
+                {
+                    deviceResults.Add(DeviceWithJid.From(item, isLidUser ? item.Server : null));
+                }
             }
+
+            await UserDevices.SetManyAsync(deviceMap.Select(x => new KeyValuePair<string, FullJid[]>(x.Key, x.Value.ToArray()))).ConfigureAwait(false);
 
             try
             {
@@ -320,7 +355,11 @@ namespace BaileysCSharp.Core.Socket
 
             options.MessageID = options.MessageID ?? GenerateMessageID();
 
-            //options.UseUserDevicesCache = options.UseUserDevicesCache != false;
+            // Baileys: useUserDevicesCache = useUserDevicesCache !== false
+            var useUserDevicesCache = options.UseUserDevicesCache != false;
+            var meLid = Creds.Me.LID;
+            var isRetryResend = options.Participant != null;
+            Message? reportingMessage = null;
 
 
             var participants = new List<BinaryNode>();
@@ -334,7 +373,8 @@ namespace BaileysCSharp.Core.Socket
                 {
                     DestinationJid = destinationJid,
                     Message = message
-                }
+                },
+                MessageContextInfo = message.MessageContextInfo
             };
 
 
@@ -349,10 +389,12 @@ namespace BaileysCSharp.Core.Socket
                 }
 
                 var participantJidDecoded = JidDecode(options.Participant.Jid);
-                devices.Add(new JidWithDevice()
+                devices.Add(new DeviceWithJid()
                 {
                     Device = participantJidDecoded.Device,
                     User = participantJidDecoded.User,
+                    Server = participantJidDecoded.Server,
+                    Jid = options.Participant.Jid,
                 });
             }
 
@@ -383,13 +425,14 @@ namespace BaileysCSharp.Core.Socket
                     }
 
 
-                    var additionalDevices = await GetUSyncDevices(participantsList.ToArray(), options.UseUserDevicesCache ?? false, false);
+                    var additionalDevices = await GetUSyncDevices(participantsList.ToArray(), useUserDevicesCache, false);
 
                     devices.AddRange(additionalDevices);
                 }
 
 
-                var patched = SocketConfig.PatchMessageBeforeSending(message, devices.Select(x => JidEncode(x.User, isLid ? "lid" : "s.whatsapp.net", x.Device)).ToArray());
+                var patched = SocketConfig.PatchMessageBeforeSending(message, devices.Select(x => DeviceJid(x, isLid)).ToArray());
+                reportingMessage = patched;
                 var bytes = EncodeWAMessage(patched);//.ToByteArray();
 
                 var encGroup = await Repository.EncryptGroupMessageAsync(destinationJid, meId, bytes);
@@ -399,7 +442,9 @@ namespace BaileysCSharp.Core.Socket
                 // ensure a connection is established with every device
                 foreach (var item in devices)
                 {
-                    var deviceJid = JidEncode(item.User, isLid ? "lid" : "s.whatsapp.net", item.Device);
+                    var deviceJid = DeviceJid(item, isLid);
+                    // hosted devices (and the hosted device id 99) never get a sender key
+                    if (IsHostedLidUser(deviceJid) || IsHostedPnUser(deviceJid) || item.Device == 99) continue;
                     if (!senderKeyMap.ContainsKey(deviceJid) || options.Participant != null)
                     {
                         senderKeyJids.Add(deviceJid);
@@ -461,25 +506,29 @@ namespace BaileysCSharp.Core.Socket
             }
             else
             {
-                var me = JidDecode(meId);
-                var meUser = me.User;
-                var meDevice = me.Device;
+                // ADDRESSING CONSISTENCY (Baileys): own identity matches the conversation (LID for @lid chats, PN otherwise)
+                var ownId = isLid && !string.IsNullOrEmpty(meLid) ? meLid : meId;
+                var ownUser = JidDecode(ownId).User;
+                var mePnUser = JidDecode(meId).User;
+                var meLidUser = string.IsNullOrEmpty(meLid) ? null : JidDecode(meLid)?.User;
 
-                if (options.Participant == null)
+                if (!isRetryResend)
                 {
-                    //options.Participant = new MessageParticipant()
-                    //{
-                    //    Count = 0,
-                    //    Jid = jid
-                    //};
-                    devices.Add(new JidWithDevice() { User = user });
-                    // do not send message to self if the device is 0 (mobile)
-                    if (meDevice != null && meDevice != 0)
+                    var targetServer = isLid ? "lid" : "s.whatsapp.net";
+                    devices.Add(new DeviceWithJid() { User = user, Device = 0, Server = targetServer, Jid = JidEncode(user, targetServer, 0) });
+                    if (user != ownUser)
                     {
-                        devices.Add(new JidWithDevice() { User = meUser });
+                        var ownForAddressing = isLid && !string.IsNullOrEmpty(meLid) ? meLidUser! : mePnUser;
+                        devices.Add(new DeviceWithJid() { User = ownForAddressing, Device = 0, Server = targetServer, Jid = JidEncode(ownForAddressing, targetServer, 0) });
                     }
-                    var additionalDevices = await GetUSyncDevices([meId, jid], options.UseUserDevicesCache ?? false, true);
-                    devices.AddRange(additionalDevices);
+
+                    if (!(options.AdditionalAttributes != null && options.AdditionalAttributes.TryGetValue("category", out var category) && category == "peer"))
+                    {
+                        // replace the placeholders with the actual devices of us and the recipient, addressed consistently
+                        devices.Clear();
+                        var senderIdentity = isLid && !string.IsNullOrEmpty(meLid) ? JidEncode(meLidUser!, "lid") : JidEncode(mePnUser, "s.whatsapp.net");
+                        devices.AddRange(await GetUSyncDevices([senderIdentity, jid], true, false));
+                    }
                 }
 
                 List<string> allJids = new List<string>();
@@ -487,10 +536,11 @@ namespace BaileysCSharp.Core.Socket
                 List<string> otherJids = new List<string>();
                 foreach (var item in devices)
                 {
-                    var iuser = item.User;
-                    var idevice = item.Device;
-                    var isMe = iuser == meUser;
-                    var addJid = JidEncode((isMe && isLid) ? Creds.Me.LID.Split(":")[0] ?? iuser : iuser, isLid ? "lid" : "s.whatsapp.net", idevice);
+                    var addJid = DeviceJid(item, isLid);
+                    // skip the exact sending device
+                    if (addJid == meId || (!string.IsNullOrEmpty(meLid) && addJid == meLid)) continue;
+
+                    var isMe = item.User == mePnUser || item.User == meLidUser;
                     if (isMe)
                     {
                         meJids.Add(addJid);
@@ -500,6 +550,11 @@ namespace BaileysCSharp.Core.Socket
                         otherJids.Add(addJid);
                     }
                     allJids.Add(addJid);
+                }
+
+                if (options.Participant == null)
+                {
+                    reportingMessage = SocketConfig.PatchMessageBeforeSending(message, [jid]);
                 }
 
                 await AssertSessions(allJids, false);
@@ -582,6 +637,25 @@ namespace BaileysCSharp.Core.Socket
                 });
             }
 
+            AttachReportingToken(binaryNodeContent, reportingMessage, options, destinationJid, isNewsletter, isRetryResend);
+
+            // WA Web never attaches tctoken to peer (AppStateSync) messages: the server rejects with 479
+            var isPeerMessage = options.AdditionalAttributes != null && options.AdditionalAttributes.TryGetValue("category", out var messageCategory) && messageCategory == "peer";
+            var is1on1Send = !isGroup && !isRetryResend && !isStatus && !isNewsletter && !isPeerMessage;
+
+            // resolve the destination to its LID for tctoken storage (matches the Signal session key pattern); expired tokens count as missing
+            var sendToken = is1on1Send
+                ? await TcTokenUtils.PrepareSendTokenAsync(Keys, destinationJid, GetLidForPn, SocketConfig.TimeProvider, Logger).ConfigureAwait(false)
+                : new TcTokenUtils.SendToken(destinationJid, null, null);
+            var tcTokenJid = sendToken.StorageJid;
+            var existingTokenEntry = sendToken.Entry;
+            var tcTokenBuffer = sendToken.Token;
+
+            if (tcTokenBuffer is { Length: > 0 } && ServerProps.PrivacyTokenOn1to1)
+            {
+                binaryNodeContent.Add(new BinaryNode("tctoken", tcTokenBuffer));
+            }
+
             stanza.content = binaryNodeContent.ToArray();
 
             //TODO: Button Type
@@ -589,6 +663,15 @@ namespace BaileysCSharp.Core.Socket
             Logger.Debug(new { msgId = options.MessageID }, $"sending message to ${participants.Count} devices");
 
             await SendNodeAsync(stanza).ConfigureAwait(false);
+
+            // fire-and-forget: issue our token to the contact AFTER the send (WA Web skips protocol messages and PSA / bot contacts)
+            var isProtocolMsg = NormalizeMessageContent(message)?.ProtocolMessage != null;
+            var isBotOrPsa = destinationJid == TcTokenUtils.PsaWid || TcTokenUtils.IsJidBot(destinationJid) || TcTokenUtils.IsJidMetaAI(destinationJid);
+            if (is1on1Send && !isProtocolMsg && !isBotOrPsa
+                && TcTokenUtils.ShouldSendNewTcToken(existingTokenEntry?.SenderTimestamp, SocketConfig.TimeProvider))
+            {
+                StartTcTokenIssuance(destinationJid, tcTokenJid);
+            }
 
             // Baileys: cache the sent message so a retry receipt can be answered without getMessage (not for single-device resends)
             if (SocketConfig.EnableRecentMessageCache && options.Participant == null)
@@ -601,6 +684,98 @@ namespace BaileysCSharp.Core.Socket
         private byte[] EncodeNewsletterMessage(Message patched)
         {
             return patched.ToByteArray();
+        }
+
+        internal void AttachReportingToken(List<BinaryNode> content, Message? reportingMessage, IMessageRelayOptions options, string destinationJid, bool isNewsletter, bool isRetryResend)
+        {
+            if (isNewsletter || isRetryResend || reportingMessage?.MessageContextInfo?.MessageSecret is not { Length: > 0 }
+                || !ReportingUtils.ShouldIncludeReportingToken(reportingMessage))
+            {
+                return;
+            }
+
+            try
+            {
+                // Baileys encodes with the random padding, which breaks the field walk for most pad lengths; the token is over the plain encoding
+                // proto string setters throw on null: only set the optional participant when there is one
+                var key = new MessageKey { Id = options.MessageID ?? "", FromMe = true, RemoteJid = destinationJid };
+                if (!string.IsNullOrEmpty(options.Participant?.Jid)) key.Participant = options.Participant!.Jid;
+                var node = ReportingUtils.GetMessageReportingToken(reportingMessage.ToByteArray(), reportingMessage, key);
+                if (node != null)
+                {
+                    content.Add(node);
+                    Logger.Trace(new { jid = destinationJid }, "added reporting token to message");
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.Warn(new { jid = destinationJid, ex.Message }, "failed to attach reporting token");
+            }
+        }
+
+        /// <summary>Baileys <c>issuePrivacyTokens</c>: sends our trusted-contact token for the given jids.</summary>
+        protected async Task<BinaryNode> IssuePrivacyTokens(IEnumerable<string> jids, long? timestamp = null)
+        {
+            var t = (timestamp ?? SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds()).ToString();
+            return await Query(new BinaryNode("iq")
+            {
+                attrs =
+                {
+                    ["to"] = S_WHATSAPP_NET,
+                    ["type"] = "set",
+                    ["xmlns"] = "privacy",
+                },
+                content = new BinaryNode[]
+                {
+                    new BinaryNode("tokens", jids.Select(jid => new BinaryNode("token")
+                    {
+                        attrs = { ["jid"] = JidNormalizedUser(jid), ["t"] = t, ["type"] = "trusted_contact" },
+                    }).ToArray()),
+                },
+            }).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// The post-send part of Baileys <c>relayMessage</c>: issue our token to the contact, store the one in the response and record the
+        /// issuance time as <c>senderTimestamp</c>. Never throws; one issuance per storage id at a time.
+        /// </summary>
+        private void StartTcTokenIssuance(string destinationJid, string tcTokenJid)
+        {
+            lock (inFlightTcTokenIssuance)
+            {
+                if (!inFlightTcTokenIssuance.Add(tcTokenJid)) return;
+            }
+
+            _ = DetachedTask.Run(async () =>
+            {
+                try
+                {
+                    var issueTimestamp = SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds();
+                    var issueJid = await TcTokenUtils.ResolveIssuanceJidAsync(destinationJid, ServerProps.LidTrustedTokenIssueToLid, GetLidForPn, GetPnForLid).ConfigureAwait(false);
+                    var result = await IssuePrivacyTokens([issueJid], issueTimestamp).ConfigureAwait(false);
+                    await TcTokenUtils.StoreTcTokensFromIqResultAsync(result, tcTokenJid, Keys, GetLidForPn).ConfigureAwait(false);
+
+                    var current = await Keys.GetOneAsync(SignalKeyTypes.TcToken, tcTokenJid).ConfigureAwait(false);
+                    var write = new SignalDataSet();
+                    write.Set(SignalKeyTypes.TcToken, tcTokenJid, new TcTokenEntry
+                    {
+                        Token = current?.Token ?? [],
+                        Timestamp = current?.Timestamp,
+                        SenderTimestamp = issueTimestamp,
+                    });
+                    await TcTokenUtils.AddMergedIndexAsync(Keys, write, [tcTokenJid]).ConfigureAwait(false);
+                    await Keys.SetAsync(write).ConfigureAwait(false);
+                    TcTokens.Track(tcTokenJid);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Debug(new { jid = destinationJid, ex.Message }, "fire-and-forget tctoken issuance failed");
+                }
+                finally
+                {
+                    lock (inFlightTcTokenIssuance) inFlightTcTokenIssuance.Remove(tcTokenJid);
+                }
+            });
         }
 
         public async Task<ParticipantNode> CreateParticipantNodesAsync(string[] jids, Message message, Dictionary<string, string>? attrs)

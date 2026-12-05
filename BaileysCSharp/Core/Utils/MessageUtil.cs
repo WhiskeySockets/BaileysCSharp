@@ -250,6 +250,16 @@ namespace BaileysCSharp.Core.Utils
                 };
             }
 
+            // Baileys: every message that carries a reporting token gets a random 32 byte message secret
+            if (ReportingUtils.ShouldIncludeReportingToken(m))
+            {
+                m.MessageContextInfo ??= new MessageContextInfo();
+                if (m.MessageContextInfo.MessageSecret.IsEmpty)
+                {
+                    m.MessageContextInfo.MessageSecret = Google.Protobuf.ByteString.CopyFrom(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+                }
+            }
+
             return m;
         }
 

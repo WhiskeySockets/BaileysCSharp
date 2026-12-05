@@ -74,6 +74,9 @@ namespace BaileysCSharp.Core.Auth
             await gate.WaitAsync(ct).ConfigureAwait(false);
             try
             {
+                // a missing key is the normal case (first lookup of a session/mapping); check first so it is not an exception
+                if (!File.Exists(path)) return null;
+
                 byte[] bytes;
                 try { bytes = await File.ReadAllBytesAsync(path, ct).ConfigureAwait(false); }
                 catch (FileNotFoundException) { return null; }

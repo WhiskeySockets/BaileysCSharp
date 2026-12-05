@@ -93,19 +93,20 @@ namespace BaileysCSharp.Core.Utils
         /// <summary>
         /// Baileys <c>extractDeviceJids</c> over a parsed usync result (device protocol): every device of every user except our own current
         /// device, optionally without the primary device (0), and only non-primary devices that carry a key index. Hosted (Cloud API)
-        /// devices are skipped as <see cref="JidWithDevice"/> cannot express their domain.
+        /// devices are skipped (not supported yet). Each entry carries the server of the queried id (<c>lid</c> or <c>s.whatsapp.net</c>).
         /// </summary>
-        public static JidWithDevice[] ExtractDeviceJids(IEnumerable<WAUSync.USyncQueryResultItem> result, string myJid, string? myLid, bool excludeZeroDevices)
+        public static FullJid[] ExtractDeviceJids(IEnumerable<WAUSync.USyncQueryResultItem> result, string myJid, string? myLid, bool excludeZeroDevices)
         {
             var me = JidDecode(myJid)!;
             var myUser = me.User;
             var myDevice = me.Device ?? 0;
             var myLidUser = JidDecode(myLid)?.User;
 
-            var extracted = new List<JidWithDevice>();
+            var extracted = new List<FullJid>();
             foreach (var userResult in result)
             {
-                var user = JidDecode(userResult.Id)?.User;
+                var decoded = JidDecode(userResult.Id);
+                var user = decoded?.User;
                 var deviceList = userResult.Devices?.DeviceList;
                 if (user == null || deviceList == null) continue;
 
@@ -117,7 +118,7 @@ namespace BaileysCSharp.Core.Utils
                         ((myUser != user && myLidUser != user) || myDevice != device.Id) && // another user, or another device of us
                         (device.Id == 0 || device.KeyIndex != 0)) // non-zero devices need a key index, produces a bad request otherwise
                     {
-                        extracted.Add(new JidWithDevice() { User = user, Device = device.Id });
+                        extracted.Add(new FullJid() { User = user, Device = device.Id, Server = decoded!.Server, DomainType = decoded.DomainType });
                     }
                 }
             }

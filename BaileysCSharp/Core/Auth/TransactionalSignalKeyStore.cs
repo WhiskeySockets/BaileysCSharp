@@ -50,7 +50,22 @@ namespace BaileysCSharp.Core.Auth
             _preKeys = new PreKeyManager(inner, logger, TypeGate);
         }
 
-        public bool IsInTransaction => _current.Value != null;
+        public bool IsInTransaction => _current.Value is { Closed: false };
+
+        /// <summary>
+        /// The ambient transaction, or null when there is none or it already completed: a task that outlived its transaction (the async
+        /// context flows into detached continuations) must go straight to the store, not into a transaction that will never commit.
+        /// </summary>
+        private TransactionContext? OpenContext()
+        {
+            var ctx = _current.Value;
+            if (ctx == null) return null;
+            bool closed;
+            lock (ctx.Gate) closed = ctx.Closed;
+            if (!closed) return ctx;
+            _logger.Debug("ambient transaction already completed, accessing the store directly");
+            return null;
+        }
 
         private SemaphoreSlim TypeGate(SignalKeyType type)
         {
@@ -63,7 +78,7 @@ namespace BaileysCSharp.Core.Auth
 
         public async ValueTask<IReadOnlyDictionary<string, T>> GetAsync<T>(SignalKeyType<T> type, IReadOnlyCollection<string> ids, CancellationToken ct = default) where T : class
         {
-            var ctx = _current.Value;
+            var ctx = OpenContext();
             if (ctx == null) return await _inner.GetAsync(type, ids, ct).ConfigureAwait(false);
 
             string[] missing;
@@ -105,27 +120,11 @@ namespace BaileysCSharp.Core.Auth
 
         public async ValueTask SetAsync(SignalDataSet data, CancellationToken ct = default)
         {
-            var ctx = _current.Value;
+            var ctx = OpenContext();
             if (ctx == null)
             {
-                foreach (var type in data.Types)
-                    if (ReferenceEquals(type, SignalKeyTypes.PreKey))
-                        await _preKeys.ValidateDeletionsAsync(data, type, ct).ConfigureAwait(false);
-
-                // One queue per type; types are written in parallel.
-                await Task.WhenAll(data.Types.ToArray().Select(async type =>
-                {
-                    var gate = TypeGate(type);
-                    await gate.WaitAsync(ct).ConfigureAwait(false);
-                    try { await _inner.SetAsync(data.Slice(type), ct).ConfigureAwait(false); }
-                    finally { gate.Release(); }
-                })).ConfigureAwait(false);
+                await WriteDirectAsync(data, ct).ConfigureAwait(false);
                 return;
-            }
-
-            lock (ctx.Gate)
-            {
-                if (ctx.Closed) throw new InvalidOperationException("Cannot write to a transaction that has already completed.");
             }
 
             foreach (var type in data.Types.ToArray())
@@ -147,11 +146,27 @@ namespace BaileysCSharp.Core.Auth
             }
         }
 
+        private async ValueTask WriteDirectAsync(SignalDataSet data, CancellationToken ct)
+        {
+            foreach (var type in data.Types)
+                if (ReferenceEquals(type, SignalKeyTypes.PreKey))
+                    await _preKeys.ValidateDeletionsAsync(data, type, ct).ConfigureAwait(false);
+
+            // One queue per type; types are written in parallel.
+            await Task.WhenAll(data.Types.ToArray().Select(async type =>
+            {
+                var gate = TypeGate(type);
+                await gate.WaitAsync(ct).ConfigureAwait(false);
+                try { await _inner.SetAsync(data.Slice(type), ct).ConfigureAwait(false); }
+                finally { gate.Release(); }
+            })).ConfigureAwait(false);
+        }
+
         public ValueTask ClearAsync(CancellationToken ct = default) => _inner.ClearAsync(ct);
 
         public async Task<T> TransactionAsync<T>(Func<Task<T>> work, string key, CancellationToken ct = default)
         {
-            if (_current.Value != null)
+            if (IsInTransaction)
             {
                 _logger.Trace("reusing existing transaction context");
                 return await work().ConfigureAwait(false);

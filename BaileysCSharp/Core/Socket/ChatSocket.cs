@@ -26,6 +26,7 @@ namespace BaileysCSharp.Core.Socket
             if (disposing)
             {
                 connectionTap?.Dispose();
+                TcTokens.Dispose();
                 syncState.Dispose();
                 processingMutex.Dispose();
             }
@@ -38,9 +39,13 @@ namespace BaileysCSharp.Core.Socket
 
         internal SyncPhase SyncPhase => syncState.Phase;
 
+        /// <summary>The persisted index of tctoken storage ids (Baileys <c>tcTokenKnownJids</c>).</summary>
+        protected TcTokenIndex TcTokens { get; }
+
         public ChatSocket([NotNull] SocketConfig config) : base(config)
         {
             processingMutex = new ProcessingMutex();
+            TcTokens = new TcTokenIndex(Keys, Logger, SocketConfig.TimeProvider);
             events["CB:presence"] = HandlePresenceUpdate;
             events["CB:chatstate"] = HandlePresenceUpdate;
             events["CB:ib,,dirty"] = HandleDirtyUpdate;
@@ -770,41 +775,36 @@ namespace BaileysCSharp.Core.Socket
         }
 
        
-        internal static BinaryNode[]? BuildPresenceSubscribeContent(byte[]? tcToken)
+        /// <summary>
+        /// Baileys <c>presenceSubscribe</c>: for user jids the stored privacy token of the contact (<c>&lt;tctoken t=...&gt;</c>) is attached;
+        /// groups and newsletters do not use tctokens.
+        /// </summary>
+        public async Task PresenceSubscribe(string toJid)
         {
-            if (tcToken == null || tcToken.Length == 0)
-                return null;
-            return new BinaryNode[]
-            {
-                new BinaryNode()
-                {
-                    tag = "tctoken",
-                    content = tcToken
-                }
-            };
-        }
+            var normalizedToJid = JidUtils.JidNormalizedUser(toJid);
+            var isUserJid = JidUtils.IsPnUser(normalizedToJid) || JidUtils.IsLidUser(normalizedToJid);
+            var tcTokenContent = isUserJid
+                ? await TcTokenUtils.BuildTcTokenFromJidAsync(Keys, normalizedToJid, GetLidForPn, time: SocketConfig.TimeProvider).ConfigureAwait(false)
+                : null;
 
-        public void PresenceSubscribe(string toJid, byte[] tcToken = default)
-        {
-            var node = new BinaryNode()
+            await SendNodeAsync(new BinaryNode()
             {
                 tag = "presence",
                 attrs =
                 {
-                    {
-                        "to", toJid
-                    } ,
-                    {
-                        "id", GenerateMessageTag()
-                    },
-                    {
-                        "type", "subscribe"
-                    }
+                    { "to", toJid },
+                    { "id", GenerateMessageTag() },
+                    { "type", "subscribe" }
                 },
-                content = BuildPresenceSubscribeContent(tcToken)
-            };
-            SendNode(node);
+                content = tcTokenContent
+            }).ConfigureAwait(false);
         }
+
+        /// <summary>Baileys <c>getLIDForPN</c> (bound to the LID mapping store).</summary>
+        protected Task<string?> GetLidForPn(string pn) => Repository.LidMapping.GetLidForPnAsync(pn);
+
+        /// <summary>Baileys <c>getPNForLID</c>.</summary>
+        protected Task<string?> GetPnForLid(string lid) => Repository.LidMapping.GetPnForLidAsync(lid);
 
         private Task<bool> HandlePresenceUpdate(BinaryNode node)
         {

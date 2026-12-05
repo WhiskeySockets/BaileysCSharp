@@ -78,6 +78,18 @@ namespace BaileysCSharp.Core.Socket
                 SendActiveReceipts = e.IsOnline.Value;
                 Logger.Trace($"sendActiveReceipts set to '{SendActiveReceipts}'");
             }
+
+            // a pending tctoken index save must not fire after the connection closed
+            if (e.Connection == WAConnectionState.Close)
+            {
+                TcTokens.CancelPendingSave();
+            }
+
+            // prune expired tctokens when coming online, at most once per 24 hours (WA Web CLEAN_TC_TOKENS)
+            if (e.IsOnline == true && TcTokens.TryBeginPrune())
+            {
+                _ = DetachedTask.Run(TcTokens.PruneExpiredAsync);
+            }
         }
 
         #region messages-recv
@@ -146,9 +158,9 @@ namespace BaileysCSharp.Core.Socket
         {
             var key = new MessageKey()
             {
-                RemoteJid = node.getattr("from"),
+                RemoteJid = node.getattr("from") ?? "",
                 FromMe = true,
-                Id = node.getattr("id")
+                Id = node.getattr("id") ?? ""
             };
 
             var error = node.getattr("error");
@@ -162,8 +174,8 @@ namespace BaileysCSharp.Core.Socket
             {
                 // 463: 1:1 message missing privacy token (tctoken), usually a restricted account. Retrying would count as another
                 // reach-out, so there is no retry.
-                // TODO(M5): tctoken recovery (issue privacy tokens for the contact), needs tctoken/LID infrastructure
                 Logger.Warn(new { msgId = key.Id, from = key.RemoteJid }, "error 463: account restricted or missing tctoken for contact");
+                StartTcToken463Recovery(node.getattr("from"));
             }
             else if (error == ServerErrorCodes.SmaxInvalid)
             {
@@ -171,7 +183,7 @@ namespace BaileysCSharp.Core.Socket
             }
             else if (isReachoutTimelocked)
             {
-                // TODO(M5): fetchAccountReachoutTimelock
+                // TODO(M6): fetchAccountReachoutTimelock
                 Logger.Warn(new { node.attrs }, "received error in ack");
             }
             else
@@ -193,6 +205,154 @@ namespace BaileysCSharp.Core.Socket
                 },
             });
             return Task.CompletedTask;
+        }
+
+        // 463 recoveries in flight by contact jid (Baileys inFlight463Recoveries)
+        private readonly HashSet<string> inFlight463Recoveries = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Baileys 463 recovery: issues our privacy token to the contact the rejected message went to and stores the one in the response,
+        /// so the next send carries a tctoken. Fire-and-forget, one per contact at a time.
+        /// </summary>
+        private void StartTcToken463Recovery(string? ackFrom)
+        {
+            if (string.IsNullOrEmpty(ackFrom)) return;
+            lock (inFlight463Recoveries)
+            {
+                if (!inFlight463Recoveries.Add(ackFrom)) return;
+            }
+
+            _ = DetachedTask.Run(async () =>
+            {
+                try
+                {
+                    var tcStorageJid = await TcTokenUtils.ResolveTcTokenJidAsync(ackFrom, GetLidForPn).ConfigureAwait(false);
+                    var issueJid = await TcTokenUtils.ResolveIssuanceJidAsync(ackFrom, ServerProps.LidTrustedTokenIssueToLid, GetLidForPn, GetPnForLid).ConfigureAwait(false);
+                    var result = await IssuePrivacyTokens([issueJid], SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds()).ConfigureAwait(false);
+                    await TcTokenUtils.StoreTcTokensFromIqResultAsync(result, tcStorageJid, Keys, GetLidForPn, TcTokens.Track).ConfigureAwait(false);
+                    Logger.Debug(new { from = ackFrom }, "completed 463 token recovery issuance");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Debug(new { from = ackFrom, ex.Message }, "failed 463 token recovery issuance");
+                }
+                finally
+                {
+                    lock (inFlight463Recoveries) inFlight463Recoveries.Remove(ackFrom);
+                }
+            });
+        }
+
+        /// <summary>
+        /// Baileys <c>handlePrivacyTokenNotification</c>: stores the <c>trusted_contact</c> tokens of a <c>privacy_token</c> notification under
+        /// the sender (the <c>sender_lid</c> attribute when present, else the sender mapped to its LID).
+        /// </summary>
+        internal async Task HandlePrivacyTokenNotification(BinaryNode node)
+        {
+            var tokensNode = GetBinaryNodeChild(node, "tokens");
+            if (tokensNode == null) return;
+
+            var from = JidUtils.JidNormalizedUser(node.getattr("from"));
+
+            // WA Web uses senderLid ?? toLid(from) for the storage key
+            string? senderLid = null;
+            var senderLidAttr = node.getattr("sender_lid");
+            if (!string.IsNullOrEmpty(senderLidAttr))
+            {
+                var normalized = JidUtils.JidNormalizedUser(senderLidAttr);
+                if (JidUtils.IsLidUser(normalized)) senderLid = normalized;
+            }
+
+            var fallbackJid = senderLid ?? await TcTokenUtils.ResolveTcTokenJidAsync(from, GetLidForPn).ConfigureAwait(false);
+            Logger.Debug(new { from, storageJid = fallbackJid }, "processing privacy token notification");
+
+            await TcTokenUtils.StoreTcTokensFromIqResultAsync(node, fallbackJid, Keys, GetLidForPn, TcTokens.Track).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Baileys <c>handleDevicesNotification</c>: keeps the device cache current. An update drops the user, an add / remove applies the delta
+        /// to a cached list (removed devices lose their session) and a user without a cached list is left to the next usync.
+        /// </summary>
+        internal async Task HandleDevicesNotification(BinaryNode node)
+        {
+            var child = GetAllBinaryNodeChildren(node).FirstOrDefault();
+            var from = JidUtils.JidNormalizedUser(node.getattr("from"));
+
+            if (child == null)
+            {
+                Logger.Debug(new { from }, "devices notification missing child, skipping");
+                return;
+            }
+
+            var tag = child.tag;
+            var deviceHash = child.getattr("device_hash");
+            var devices = GetBinaryNodeChildren(child, "device");
+
+            if (JidUtils.AreJidsSameUser(from, Creds.Me.ID) || (!string.IsNullOrEmpty(Creds.Me.LID) && JidUtils.AreJidsSameUser(from, Creds.Me.LID)))
+            {
+                Logger.Info(new { deviceJids = devices.Select(d => d.getattr("jid")).ToArray() }, "got my own devices");
+            }
+
+            if (devices.Length == 0)
+            {
+                Logger.Debug(new { from, tag }, "no devices in notification, skipping");
+                return;
+            }
+
+            var decoded = new List<DeviceNotificationEntry>();
+            foreach (var d in devices)
+            {
+                var jid = d.getattr("jid");
+                if (string.IsNullOrEmpty(jid)) continue;
+                var parts = JidUtils.JidDecode(jid);
+                if (parts == null)
+                {
+                    Logger.Debug(new { jid }, "failed to decode device jid, skipping");
+                    continue;
+                }
+
+                decoded.Add(new DeviceNotificationEntry(jid, parts.User, parts.Server, parts.Device));
+            }
+
+            if (decoded.Count == 0) return;
+
+            await UserDevices.ApplyNotificationAsync(tag, deviceHash, decoded, async jids =>
+            {
+                foreach (var jid in jids)
+                {
+                    try { await Repository.DeleteSessionAsync(jid).ConfigureAwait(false); }
+                    catch (Exception ex) when (ex is not OperationCanceledException) { Logger.Warn(new { jid, ex.Message }, "failed to delete session of removed device"); }
+                }
+            }).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Baileys <c>reissueTcTokenAfterIdentityChange</c> (WAWebSendTcTokenWhenDeviceIdentityChange): after a contact changed its device
+        /// identity, our token is issued again at the time it was originally issued, when that is still valid. Fire-and-forget. Call it from
+        /// the identity-change handling, right before the session refresh.
+        /// </summary>
+        internal void ReissueTcTokenAfterIdentityChange(string from)
+        {
+            _ = DetachedTask.Run(async () =>
+            {
+                try
+                {
+                    var normalizedJid = JidUtils.JidNormalizedUser(from);
+                    var tcJid = await TcTokenUtils.ResolveTcTokenJidAsync(normalizedJid, GetLidForPn).ConfigureAwait(false);
+                    var entry = await Keys.GetOneAsync(SignalKeyTypes.TcToken, tcJid).ConfigureAwait(false);
+                    var senderTs = entry?.SenderTimestamp;
+                    if (senderTs == null || TcTokenUtils.IsTcTokenExpired(senderTs, SocketConfig.TimeProvider)) return;
+
+                    Logger.Debug(new { jid = normalizedJid, senderTimestamp = senderTs }, "identity changed, re-issuing tctoken");
+                    var issueJid = await TcTokenUtils.ResolveIssuanceJidAsync(normalizedJid, ServerProps.LidTrustedTokenIssueToLid, GetLidForPn, GetPnForLid).ConfigureAwait(false);
+                    var result = await IssuePrivacyTokens([issueJid], senderTs).ConfigureAwait(false);
+                    await TcTokenUtils.StoreTcTokensFromIqResultAsync(result, tcJid, Keys, GetLidForPn, TcTokens.Track).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Debug(new { jid = from, ex.Message }, "failed to re-issue tctoken after identity change");
+                }
+            });
         }
 
         /// <summary>Baileys <c>ACCOUNT_RESTRICTED_TEXT</c>.</summary>
@@ -240,18 +400,7 @@ namespace BaileysCSharp.Core.Socket
             switch (nodeType)
             {
                 case "privacy_token":
-                    var tokenList = GetBinaryNodeChildren(child, "token");
-                    foreach (var item in tokenList)
-                    {
-                        var jid = item.getattr("jid");
-                        var chat = StateReader.GetChat(jid);
-                        if (chat != null)
-                        {
-                            chat.TcToken = item.ToByteArray();
-                            EV.Emit(EmitType.Update, chat);
-                        }
-                        Logger.Debug(new { jid }, "got privacy token update");
-                    }
+                    await HandlePrivacyTokenNotification(node).ConfigureAwait(false);
                     break;
                 case "w:gp2":
                     result = new WebMessageInfo();
@@ -265,11 +414,13 @@ namespace BaileysCSharp.Core.Socket
                     await HandleEncryptNotification(node);
                     break;
                 case "devices":
-                    var devices = GetBinaryNodeChildren(child, "device");
-                    if (JidUtils.AreJidsSameUser(child?.getattr("jid"), Creds?.Me.ID))
+                    try
                     {
-                        var deviceJids = devices.Select(x => x.attrs["jid"]).ToArray();
-                        Logger.Info(new { deviceJids }, "got my own devices");
+                        await HandleDevicesNotification(node).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Logger.Error(ex, "failed to handle devices notification");
                     }
                     break;
                 case "server_sync":
@@ -933,7 +1084,7 @@ namespace BaileysCSharp.Core.Socket
                         {
                             // Message arrived without encryption (e.g. CTWA ads messages). Baileys requests the content from the phone
                             // (placeholder resend, PDO) here.
-                            // TODO(M5): placeholder resend; until then these fall through to the retry request below.
+                            // TODO(M6): placeholder resend; until then these fall through to the retry request below.
                             var unavailableType = GetBinaryNodeChild(node, "unavailable")?.getattr("type");
                             if (unavailableType is "bot_unavailable_fanout" or "hosted_unavailable_fanout" or "view_once_unavailable_fanout")
                             {
@@ -1167,7 +1318,7 @@ namespace BaileysCSharp.Core.Socket
                 }
             }
 
-            // TODO(M5): for retryCount <= 2 Baileys also schedules a phone request (requestPlaceholderResend, PDO) through
+            // TODO(M6): for retryCount <= 2 Baileys also schedules a phone request (requestPlaceholderResend, PDO) through
             // RetryManager.SchedulePhoneRequest; the placeholder resend itself is not ported yet.
 
             var deviceIdentity = ValidateConnectionUtil.EncodeSignedDeviceIdentity(Creds.Account, true);

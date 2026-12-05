@@ -258,9 +258,9 @@ namespace BaileysCSharp.Tests.Auth
         }
 
         [Test]
-        public async Task WriteAfterTransactionCompleted_Throws()
+        public async Task WriteAfterTransactionCompleted_FromDetachedTask_IsPersistedDirectly()
         {
-            var (tx, _, _, _) = Create();
+            var (tx, spy, _, _) = Create();
             Task? late = null;
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             await tx.TransactionAsync(() =>
@@ -270,7 +270,38 @@ namespace BaileysCSharp.Tests.Auth
                 return Task.FromResult(0);
             }, "k");
             release.SetResult();
-            Assert.ThrowsAsync<InvalidOperationException>(async () => await late!);
+            await late!; // no longer throws
+            Assert.That(await tx.GetOneAsync(SignalKeyTypes.LidMapping, "late"), Is.EqualTo("x"));
+            Assert.That(await spy.GetOneAsync(SignalKeyTypes.LidMapping, "late"), Is.EqualTo("x"), "the write reached the store");
+            Assert.That(tx.IsInTransaction, Is.False);
+        }
+
+        [Test]
+        public async Task ReadAfterTransactionCompleted_FromDetachedTask_SeesTheStore()
+        {
+            var (tx, spy, _, _) = Create();
+            await spy.SetOneAsync(SignalKeyTypes.LidMapping, "k1", "v1");
+            Task<string?>? late = null;
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            await tx.TransactionAsync(() =>
+            {
+                late = Task.Run(async () => { await release.Task; return await tx.GetOneAsync(SignalKeyTypes.LidMapping, "k1"); });
+                return Task.FromResult(0);
+            }, "k");
+            release.SetResult();
+            Assert.That(await late!, Is.EqualTo("v1"));
+        }
+
+        [Test]
+        public async Task DetachedTask_StartedInsideATransaction_DoesNotJoinIt()
+        {
+            var (tx, spy, _, _) = Create();
+            await tx.TransactionAsync(async () =>
+            {
+                var detached = BaileysCSharp.Core.Utils.DetachedTask.Run(async () => { await tx.SetOneAsync(SignalKeyTypes.LidMapping, "d", "1"); });
+                await detached; // would only be buffered in the transaction if the context flowed
+                Assert.That(await spy.GetOneAsync(SignalKeyTypes.LidMapping, "d"), Is.EqualTo("1"));
+            }, "k");
         }
 
         // ---------- pre-key handling ----------

@@ -6,7 +6,7 @@ using System.Collections.Concurrent;
 
 namespace BaileysCSharp.Tests.Socket
 {
-    /// <summary>M0 hygiene fixes: tag counter, app-state sync retry rule, presence subscribe shaping, WA version.</summary>
+    /// <summary>M0 hygiene fixes: tag counter, app-state sync retry rule, presence subscribe moved to TcTokenUtilsTests, WA version.</summary>
     public class HygieneTests
     {
         [Test]
@@ -33,21 +33,6 @@ namespace BaileysCSharp.Tests.Socket
             Assert.That(tags.Distinct().Count(), Is.EqualTo(10000));
         }
 
-        [Test]
-        public void PresenceSubscribe_NoToken_NoContent()
-        {
-            Assert.That(ChatSocket.BuildPresenceSubscribeContent(null), Is.Null);
-            Assert.That(ChatSocket.BuildPresenceSubscribeContent(Array.Empty<byte>()), Is.Null);
-        }
-
-        [Test]
-        public void PresenceSubscribe_WithToken_HasTcTokenChild()
-        {
-            var token = new byte[] { 1, 2, 3 };
-            var content = ChatSocket.BuildPresenceSubscribeContent(token)!;
-            Assert.That(content, Has.Length.EqualTo(1));
-            Assert.That(content[0].tag, Is.EqualTo("tctoken"));
-            Assert.That(content[0].content, Is.EqualTo(token));
-        }
+        // presence subscribe attaches the stored tctoken (with its timestamp) only when valid: see TcTokenUtilsTests (Build_*)
     }
 }

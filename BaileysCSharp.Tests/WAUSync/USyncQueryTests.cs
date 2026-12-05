@@ -260,5 +260,18 @@ namespace BaileysCSharp.Tests.WAUSync
             var noZero = BaileysCSharp.Core.Utils.SignalUtils.ExtractDeviceJids(result.List, "27999:2@s.whatsapp.net", "5555@lid", true);
             Assert.That(noZero.Select(d => $"{d.User}:{d.Device}"), Is.EqualTo(new[] { "27111:4" }));
         }
+
+        [Test]
+        public void ExtractDeviceJids_CarriesTheServerOfTheQueriedId()
+        {
+            var q = new USyncQuery().WithDeviceProtocol();
+            var result = q.ParseResult(Result(
+                N("user", new() { ["jid"] = "150641817182376@lid" }, new[] { N("devices", null, new[] { N("device-list", null, new[] { N("device", new() { ["id"] = "0" }), N("device", new() { ["id"] = "3", ["key-index"] = "1" }) }) }) }),
+                N("user", new() { ["jid"] = "27111@s.whatsapp.net" }, new[] { N("devices", null, new[] { N("device-list", null, new[] { N("device", new() { ["id"] = "0" }) }) }) })))!;
+
+            var all = BaileysCSharp.Core.Utils.SignalUtils.ExtractDeviceJids(result.List, "27999:2@s.whatsapp.net", "5555@lid", false);
+
+            Assert.That(all.Select(d => $"{d.User}:{d.Device}@{d.Server}"), Is.EqualTo(new[] { "150641817182376:0@lid", "150641817182376:3@lid", "27111:0@s.whatsapp.net" }));
+        }
     }
 }

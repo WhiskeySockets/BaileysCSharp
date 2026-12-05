@@ -286,5 +286,32 @@ namespace BaileysCSharp.Tests.Auth
             Assert.That(state.Creds.RegistrationId, Is.Not.Zero);
             Assert.That(log.Errors, Has.Count.EqualTo(1));
         }
+
+        [Test]
+        public async Task MissingKey_ReturnsNull_WithoutThrowingFileNotFound()
+        {
+            using var fx = TestFixtures.Empty();
+            var store = new FileSignalKeyStore(fx.Root);
+            await store.SetOneAsync(SignalKeyTypes.LidMapping, "present", "1");
+
+            // the exception would be caught inside the store, so watch first-chance exceptions that mention this private folder
+            var seen = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+            void OnFirstChance(object? sender, System.Runtime.ExceptionServices.FirstChanceExceptionEventArgs e)
+            {
+                if (e.Exception is FileNotFoundException or DirectoryNotFoundException && e.Exception.Message.Contains(fx.Root, StringComparison.OrdinalIgnoreCase))
+                    seen.Add(e.Exception);
+            }
+
+            AppDomain.CurrentDomain.FirstChanceException += OnFirstChance;
+            try
+            {
+                var result = await store.GetAsync(SignalKeyTypes.LidMapping, ["missing-1", "missing-2", "present"]);
+                Assert.That(result.Keys, Is.EquivalentTo(new[] { "present" }));
+                Assert.That(await store.GetOneAsync(SignalKeyTypes.Session, "27123.0"), Is.Null);
+            }
+            finally { AppDomain.CurrentDomain.FirstChanceException -= OnFirstChance; }
+
+            Assert.That(seen, Is.Empty);
+        }
     }
 }
