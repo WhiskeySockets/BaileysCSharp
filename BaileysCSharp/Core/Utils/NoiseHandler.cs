@@ -18,7 +18,7 @@ namespace BaileysCSharp.Core.Utils
 
         public event EventHandler<BinaryNode> OnFrame;
 
-        public NoiseHandler(KeyPair ephemeralKeyPair, DefaultLogger logger, byte[]? routingInfo = null)
+        public NoiseHandler(KeyPair ephemeralKeyPair, ILogger logger, byte[]? routingInfo = null)
         {
             introHeader = BuildIntroHeader(routingInfo);
             EphemeralKeyPair = ephemeralKeyPair;
@@ -61,7 +61,7 @@ namespace BaileysCSharp.Core.Utils
         public bool SetIntro { get; set; }
         bool IsMobile { get; set; }
         public KeyPair EphemeralKeyPair { get; }
-        public DefaultLogger Logger { get; }
+        public ILogger Logger { get; }
 
         private void Initialize()
         {

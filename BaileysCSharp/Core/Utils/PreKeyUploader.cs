@@ -24,7 +24,7 @@ namespace BaileysCSharp.Core.Utils
         private readonly Action emitCredsUpdate;
         private readonly Func<string> generateTag;
         private readonly TimeProvider time;
-        private readonly DefaultLogger logger;
+        private readonly ILogger logger;
         private readonly object gate = new();
         private Task? inFlight;
 
@@ -35,7 +35,7 @@ namespace BaileysCSharp.Core.Utils
             Action emitCredsUpdate,
             Func<string> generateTag,
             TimeProvider time,
-            DefaultLogger logger)
+            ILogger logger)
         {
             this.creds = creds;
             this.keys = keys;

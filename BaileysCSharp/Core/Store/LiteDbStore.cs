@@ -1,5 +1,6 @@
-using BaileysCSharp.Core.Events;
+﻿using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Logging;
+using BaileysCSharp.Core.Socket;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Types.Groups;
@@ -25,7 +26,7 @@ namespace BaileysCSharp.Core.Store
     /// zero (read) is assigned, and null means "not part of this update" (<c>ChatModel.UnreadCount</c> is <c>long?</c>).
     /// </para>
     /// </summary>
-    public class LiteDbStore : ISocketStateReader, IDisposable
+    public class LiteDbStore : ISocketStateReader, IDisposable, IAsyncDisposable
     {
         public const string DatabaseFileName = "store.db";
 
@@ -69,8 +70,10 @@ namespace BaileysCSharp.Core.Store
         /// <summary>Subscribes the store to the emitter's events. Disposing the result (or binding another emitter) unsubscribes.</summary>
         public IDisposable Bind(EventEmitter ev)
         {
+            ArgumentNullException.ThrowIfNull(ev);
             lock (locker)
             {
+                ObjectDisposedException.ThrowIf(disposed, this);
                 binding?.Dispose();
                 EV = ev;
 
@@ -87,15 +90,23 @@ namespace BaileysCSharp.Core.Store
             }
         }
 
+        /// <summary>Subscribes the store to a socket's events (same as <c>Bind(socket.EV)</c>). Disposing the result unsubscribes.</summary>
+        public IDisposable Bind(WASocket socket)
+        {
+            ArgumentNullException.ThrowIfNull(socket);
+            return Bind(socket.EV);
+        }
+
         private sealed class Subscription(Action detach) : IDisposable
         {
             private Action? detach = detach;
             public void Dispose() => Interlocked.Exchange(ref detach, null)?.Invoke();
         }
 
+        /// <summary>Closes the database (same as <see cref="Dispose"/>); kept for compatibility.</summary>
         public void Destroy()
         {
-            database.Dispose();
+            DisposeDb();
         }
 
         /// <summary>
@@ -377,6 +388,10 @@ namespace BaileysCSharp.Core.Store
 
         public Message? GetMessage(MessageKey key)
         {
+            if (key?.Id == null)
+            {
+                return null;
+            }
             var raw = GetMessage(key.Id);
             if (raw == null)
             {
@@ -390,7 +405,7 @@ namespace BaileysCSharp.Core.Store
         {
             lock (locker)
             {
-                return messages.FindByID(key);
+                return disposed ? null : messages.FindByID(key);
             }
         }
 
@@ -432,7 +447,7 @@ namespace BaileysCSharp.Core.Store
         {
             lock (locker)
             {
-                return groupMetaData.FindByID(jid);
+                return disposed ? null : groupMetaData.FindByID(jid);
             }
         }
 
@@ -440,7 +455,7 @@ namespace BaileysCSharp.Core.Store
         {
             lock (locker)
             {
-                return contacts.FindByID(jid);
+                return disposed ? null : contacts.FindByID(jid);
             }
         }
 
@@ -448,7 +463,7 @@ namespace BaileysCSharp.Core.Store
         {
             lock (locker)
             {
-                return jid == null ? null : chats.FindByID(jid);
+                return jid == null || disposed ? null : chats.FindByID(jid);
             }
         }
 
@@ -488,6 +503,12 @@ namespace BaileysCSharp.Core.Store
         public void Dispose()
         {
             DisposeDb();
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            DisposeDb();
+            return ValueTask.CompletedTask;
         }
     }
 }

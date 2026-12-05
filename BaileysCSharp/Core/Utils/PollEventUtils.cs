@@ -163,7 +163,7 @@ namespace BaileysCSharp.Core.Utils
             return candidates;
         }
 
-        private static T? TryDecrypt<T>(List<(string Creator, string Actor)> candidates, Func<string, string, T> decrypt, DefaultLogger? logger, string what) where T : class
+        private static T? TryDecrypt<T>(List<(string Creator, string Actor)> candidates, Func<string, string, T> decrypt, ILogger? logger, string what) where T : class
         {
             Exception? last = null;
             foreach (var (creator, actor) in candidates)
@@ -189,7 +189,7 @@ namespace BaileysCSharp.Core.Utils
         /// authoritative, so every plausible (creator, responder) pair is tried (see <see cref="BuildCandidatesAsync"/>).
         /// </summary>
         internal static async Task ProcessEventResponseAsync(WebMessageInfo message, Message.Types.EncEventResponseMessage encEventResponse, string meId,
-            Func<MessageKey, Task<Message?>>? getMessage, Func<string, Task<string?>> getPnForLid, EventEmitter ev, DefaultLogger? logger,
+            Func<MessageKey, Task<Message?>>? getMessage, Func<string, Task<string?>> getPnForLid, EventEmitter ev, ILogger? logger,
             string? meLid = null, Func<string, Task<string?>>? getLidForPn = null)
         {
             var creationMsgKey = encEventResponse.EventCreationMessageKey;
@@ -243,7 +243,7 @@ namespace BaileysCSharp.Core.Utils
         /// (creator, voter) jid pair is tried (see <see cref="BuildCandidatesAsync"/>).
         /// </summary>
         internal static async Task ProcessPollUpdateAsync(WebMessageInfo message, Message.Types.PollUpdateMessage pollUpdate, string meId,
-            Func<MessageKey, Task<Message?>>? getMessage, Func<string, Task<string?>> getPnForLid, EventEmitter ev, DefaultLogger? logger,
+            Func<MessageKey, Task<Message?>>? getMessage, Func<string, Task<string?>> getPnForLid, EventEmitter ev, ILogger? logger,
             string? meLid = null, Func<string, Task<string?>>? getLidForPn = null)
         {
             var creationMsgKey = pollUpdate.PollCreationMessageKey;

@@ -82,7 +82,7 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, DefaultLogger? logger = null, SignalRepository? repository = null, PlaceholderResendCache? placeholderResendCache = null, Func<MessageKey, Task<Message?>>? getMessage = null)
+        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, ILogger? logger = null, SignalRepository? repository = null, PlaceholderResendCache? placeholderResendCache = null, Func<MessageKey, Task<Message?>>? getMessage = null)
         {
             var meId = creds.Me.ID;
             Task<string?> GetPnForLid(string lid) => repository != null ? repository.LidMapping.GetPnForLidAsync(lid) : Task.FromResult<string?>(null);

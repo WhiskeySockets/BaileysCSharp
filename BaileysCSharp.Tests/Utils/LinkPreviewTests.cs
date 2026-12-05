@@ -233,7 +233,7 @@ namespace BaileysCSharp.Tests.Utils
 
         private sealed class TestOptions : BaileysCSharp.Core.Types.Sending.Interfaces.IMessageContentGenerationOptions
         {
-            public BaileysCSharp.Core.Logging.DefaultLogger Logger { get; set; } = null!;
+            public BaileysCSharp.Core.Logging.ILogger Logger { get; set; } = null!;
             public string? MediaTypeOveride { get; set; }
             public Func<Stream, MediaUploadOptions, Task<MediaUploadResult>> Upload { get; set; } = null!;
             public Func<string, Task<WAUrlInfo?>>? GetUrlInfo { get; set; }

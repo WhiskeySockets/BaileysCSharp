@@ -1,4 +1,4 @@
-using BaileysCSharp.Core.Auth;
+﻿using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Logging;
@@ -77,7 +77,7 @@ namespace BaileysCSharp.Core.Socket
         public bool SendActiveReceipts { get; set; }
         private bool DidStartBuffer { get; set; }
 
-        public DefaultLogger Logger { get; }
+        public ILogger Logger { get; }
         public EventEmitter EV { get; set; }
         /// <summary>The event emitter through its Baileys-style interface (<c>On</c>, <c>Process</c>, <c>Buffer</c>/<c>Flush</c>, <c>BeginBuffer</c>).</summary>
         public IEventEmitter Ev => EV;
@@ -172,7 +172,7 @@ namespace BaileysCSharp.Core.Socket
             EV = new EventEmitter(config.Logger, config.TimeProvider);
             Creds = config.Auth.Creds;
             Logger = config.Logger;
-            Keys = new TransactionalSignalKeyStore(new CacheableSignalKeyStore(config.Auth.Keys, config.Logger), config.Logger);
+            Keys = new TransactionalSignalKeyStore(new CacheableSignalKeyStore(config.Auth.Keys, config.Logger), config.Logger, config.TransactionOpts);
             PreKeys = new PreKeyUploader(Creds, Keys, (node, ct) => QueryAsync(node, null, ct), () => EV.Emit(EmitType.Update, Creds), GenerateMessageTag, Time, Logger);
 
             InitStores();
@@ -480,6 +480,9 @@ namespace BaileysCSharp.Core.Socket
             return pairingCode;
         }
 
+        /// <summary>Baileys: <c>qrTimeout || 60_000</c> for the first QR, <c>qrTimeout || 20_000</c> for the following ones.</summary>
+        internal static int QrLifetimeMs(int configured, bool first) => configured > 0 ? configured : (first ? 60000 : 20000);
+
         private async Task RunQrLoopAsync(Queue<BinaryNode> refNodes, CancellationToken token)
         {
             try
@@ -488,7 +491,8 @@ namespace BaileysCSharp.Core.Socket
                 var identityKeyB64 = Creds.SignedIdentityKey.Public.ToBase64();
                 var advB64 = Creds.AdvSecretKey;
 
-                var qrTimeout = 60000;
+                // Baileys: qrMs = qrTimeout || 60_000 for the first QR, qrTimeout || 20_000 for the following ones
+                var qrTimeout = QrLifetimeMs(SocketConfig.QrTimeout, first: true);
                 while (!token.IsCancellationRequested)
                 {
                     if (!IsConnected)
@@ -508,7 +512,7 @@ namespace BaileysCSharp.Core.Socket
                     }
 
                     await Task.Delay(TimeSpan.FromMilliseconds(qrTimeout), Time, token).ConfigureAwait(false);
-                    qrTimeout = 20000;
+                    qrTimeout = QrLifetimeMs(SocketConfig.QrTimeout, first: false);
                 }
             }
             catch (OperationCanceledException)

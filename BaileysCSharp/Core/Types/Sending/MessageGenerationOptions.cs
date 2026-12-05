@@ -20,7 +20,7 @@ namespace BaileysCSharp.Core.Types.Sending
         public WebMessageInfo Quoted { get; set; }
         public ulong? EphemeralExpiration { get; set; }
         public string MessageID { get; set; }
-        public DefaultLogger Logger { get; set; }
+        public ILogger Logger { get; set; }
         public string? MediaTypeOveride { get; set; }
         public Func<Stream, MediaUploadOptions, Task<MediaUploadResult>> Upload { get; set; }
 

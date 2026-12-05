@@ -6,7 +6,7 @@ namespace BaileysCSharp.Core.Types.Sending.Media
 {
     public class MediaGenerationOptions : IMediaGenerationOptions
     {
-        public DefaultLogger Logger { get; set; }
+        public ILogger Logger { get; set; }
         public string? MediaTypeOveride { get; set; }
         public Func<Stream, MediaUploadOptions, Task<MediaUploadResult>> Upload { get; set; }
 

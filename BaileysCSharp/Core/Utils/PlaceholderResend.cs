@@ -1,4 +1,4 @@
-using BaileysCSharp.Core.Exceptions;
+﻿using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Logging;
 using Proto;
 using static Proto.Message.Types;
@@ -10,7 +10,7 @@ namespace BaileysCSharp.Core.Utils
     /// original (undecryptable) message when there is some. Entries live one hour (<c>DEFAULT_CACHE_TTLS.MSG_RETRY</c>); time comes from a
     /// <see cref="TimeProvider"/>. Thread-safe.
     /// </summary>
-    internal sealed class PlaceholderResendCache
+    public sealed class PlaceholderResendCache
     {
         public static readonly TimeSpan Ttl = TimeSpan.FromHours(1);
         // bound for a cache that is unbounded in Baileys (TTL only)
@@ -22,9 +22,9 @@ namespace BaileysCSharp.Core.Utils
 
         private sealed record Entry(WebMessageInfo? Data, DateTimeOffset Expires);
 
-        public PlaceholderResendCache(TimeProvider time)
+        public PlaceholderResendCache(TimeProvider? time = null)
         {
-            _time = time;
+            _time = time ?? TimeProvider.System;
         }
 
         public int Count

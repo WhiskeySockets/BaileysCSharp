@@ -25,13 +25,13 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        public static async Task<MessageHistoryModel> DownloadAndProcessHistorySyncNotification(Message.Types.HistorySyncNotification msg, DefaultLogger? logger = null)
+        public static async Task<MessageHistoryModel> DownloadAndProcessHistorySyncNotification(Message.Types.HistorySyncNotification msg, ILogger? logger = null)
         {
             var historyMsg = await GetHistorySync(msg).ConfigureAwait(false);
             return ProcessHistoryMessage(historyMsg, logger);
         }
 
-        internal static MessageHistoryModel ProcessHistoryMessage(HistorySync item, DefaultLogger? logger = null)
+        internal static MessageHistoryModel ProcessHistoryMessage(HistorySync item, ILogger? logger = null)
         {
             List<WebMessageInfo> messages = new List<WebMessageInfo>();
             List<ContactModel> contacts = new List<ContactModel>();

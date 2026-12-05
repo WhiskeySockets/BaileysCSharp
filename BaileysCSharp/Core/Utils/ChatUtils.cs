@@ -90,7 +90,7 @@ namespace BaileysCSharp.Core.Utils
 
 
 
-        internal static async Task<(LTHashState state, ChatMutationMap mutationMap)> DecodePatches(string name, List<SyncdPatch> syncds, LTHashState appStateSyncVersion, ISignalKeyStore keys, ulong minimumVersionNumber, DefaultLogger logger, bool validateMacs)
+        internal static async Task<(LTHashState state, ChatMutationMap mutationMap)> DecodePatches(string name, List<SyncdPatch> syncds, LTHashState appStateSyncVersion, ISignalKeyStore keys, ulong minimumVersionNumber, ILogger logger, bool validateMacs)
         {
             var newState = new LTHashState();
             newState.Version = appStateSyncVersion.Version;
@@ -207,7 +207,7 @@ namespace BaileysCSharp.Core.Utils
             return SyncdMutations.Parser.ParseFrom(buffer);
         }
 
-        internal static async Task<(LTHashState state, ChatMutationMap mutationMap)> DecodeSyncdSnapshot(string name, SyncdSnapshot snapshot, ISignalKeyStore keys, ulong minimumVersionNumber, DefaultLogger logger, bool validateMacs)
+        internal static async Task<(LTHashState state, ChatMutationMap mutationMap)> DecodeSyncdSnapshot(string name, SyncdSnapshot snapshot, ISignalKeyStore keys, ulong minimumVersionNumber, ILogger logger, bool validateMacs)
         {
             var newState = new LTHashState();
             newState.Version = (long)snapshot.Version.Version;
@@ -357,7 +357,7 @@ namespace BaileysCSharp.Core.Utils
             return stream;
         }
 
-        internal static void ProcessSyncAction(ChatMutation syncAction, EventEmitter eV, AuthenticationCreds creds, AccountSettings? accountSettings, ISocketStateReader store, DefaultLogger logger)
+        internal static void ProcessSyncAction(ChatMutation syncAction, EventEmitter eV, AuthenticationCreds creds, AccountSettings? accountSettings, ISocketStateReader store, ILogger logger)
         {
             var isInitialSync = accountSettings == null;
 

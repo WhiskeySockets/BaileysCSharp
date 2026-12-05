@@ -11,6 +11,7 @@ using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Socket;
 using BaileysCSharp.Core.Store;
+using BaileysCSharp.Core.Utils;
 using BaileysCSharp.Core.Types.Groups;
 
 namespace BaileysCSharp.Core.Types
@@ -24,8 +25,7 @@ namespace BaileysCSharp.Core.Types
         {
             Browser = Browsers.Ubuntu("Chrome");
             Version = [2,3000,1056491763];// [2, 3000, 1016692204];
-            Logger = new DefaultLogger();
-            Logger.Level = LogLevel.Trace;
+            Logger = new DefaultLogger { Level = LogLevel.Trace };
             AppStateMacVerification = new AppStateMacVerification();
             ConnectTimeoutMs = 20000;
             KeepAliveIntervalMs = 30000;
@@ -33,6 +33,10 @@ namespace BaileysCSharp.Core.Types
             MarkOnlineOnConnect = true;
             FireInitQueries = true;
         }
+
+        /// <summary>The Baileys default of <c>shouldSyncHistoryMessage</c>: everything except the FULL history sync.</summary>
+        public static bool DefaultShouldSyncHistoryMessage(Message.Types.HistorySyncNotification notification)
+            => notification.SyncType != Message.Types.HistorySyncType.Full;
 
         /// <summary>WhatsApp Web socket endpoint (Baileys <c>waWebSocketUrl</c>).</summary>
         public string WaWebSocketUrl { get; set; } = "wss://web.whatsapp.com/ws/chat";
@@ -43,9 +47,20 @@ namespace BaileysCSharp.Core.Types
         public int ConnectTimeoutMs { get; set; }
         public int KeepAliveIntervalMs { get; set; }
         public int DefaultQueryTimeoutMs { get; set; }
+        /// <summary>
+        /// Time a QR code lives in ms (Baileys <c>qrTimeout</c>). 0 (or less) keeps Baileys' behavior: 60000 for the first QR, 20000 for the following ones.
+        /// </summary>
         public int QrTimeout { get; set; }
+        /// <summary>Mark the client as online whenever the socket connects (Baileys <c>markOnlineOnConnect</c>, default true).</summary>
         public bool MarkOnlineOnConnect { get; set; }
+        /// <summary>Fire the init queries (props, blocklist, privacy, ...) after login (Baileys <c>fireInitQueries</c>, default true).</summary>
         public bool FireInitQueries { get; set; }
+        /// <summary>Emit events for actions done by this socket (own sent messages) (Baileys <c>emitOwnEvents</c>, default true).</summary>
+        public bool EmitOwnEvents { get; set; } = true;
+        /// <summary>Alphanumeric country code (USA = US) of the number used, sent in the user agent (Baileys <c>countryCode</c>, default US).</summary>
+        public string CountryCode { get; set; } = "US";
+        /// <summary>Retry options of the transactions of the signal key store (Baileys <c>transactionOpts</c>: 10 retries, 3 s apart).</summary>
+        public TransactionOptions TransactionOpts { get; set; } = new();
         /// <summary>Retry requests sent / answered per message before giving up (Baileys <c>maxMsgRetryCount</c>).</summary>
         public int MaxMsgRetryCount { get; set; } = 5;
         /// <summary>Delay after each retry request (Baileys <c>retryRequestDelayMs</c>).</summary>
@@ -65,7 +80,8 @@ namespace BaileysCSharp.Core.Types
         public bool GenerateHighQualityLinkPreview { get; set; }
         /// <summary>Timeout of each link preview fetch in ms (Baileys uses 3000).</summary>
         public int LinkPreviewFetchTimeoutMs { get; set; } = 3000;
-        public DefaultLogger Logger { get; set; }
+        /// <summary>Logger of the socket. Any <see cref="ILogger"/>: <see cref="DefaultLogger"/> (default) or an adapter such as <see cref="MicrosoftLoggerAdapter"/> (see <c>UseMicrosoftLogging</c>).</summary>
+        public ILogger Logger { get; set; }
         public bool Mobile => false;//For Now only multi device api
         /// <summary>Creds and key store. The socket wraps the key store itself (cache + transactions, like Baileys); it stays owned by the caller.</summary>
         public AuthenticationState Auth { get; set; }
@@ -84,19 +100,33 @@ namespace BaileysCSharp.Core.Types
 
         /// <summary>Optional reader of application state, see <see cref="ISocketStateReader"/>. Null means none.</summary>
         public ISocketStateReader? StateReader { get; set; }
-        public bool SyncFullHistory { get; set; }
+        /// <summary>Ask the phone for the full history on pairing (Baileys <c>syncFullHistory</c>, default true).</summary>
+        public bool SyncFullHistory { get; set; } = true;
+
+        /// <summary>
+        /// Injected cache of the device lists of users (Baileys <c>userDevicesCache</c>). When null the socket creates (and disposes) its own,
+        /// 5 minute TTL one; an injected one belongs to the application and is not disposed by the socket.
+        /// </summary>
+        public UserDevicesCache? UserDevicesCache { get; set; }
+        /// <summary>Injected retry counters (Baileys <c>msgRetryCounterCache</c>). Null uses the built-in bounded TTL caches.</summary>
+        public IMsgRetryCounterCache? MsgRetryCounterCache { get; set; }
+        /// <summary>Injected placeholder resend tracking (Baileys <c>placeholderResendCache</c>). Null creates one per socket.</summary>
+        public PlaceholderResendCache? PlaceholderResendCache { get; set; }
+        /// <summary>Injected call offer cache (Baileys <c>callOfferCache</c>). Null creates one per socket.</summary>
+        public CallOfferCache? CallOfferCache { get; set; }
 
         public AppStateMacVerification AppStateMacVerification { get; set; }
 
-        public bool ShouldSyncHistoryMessage()
-        {
-            return true;
-        }
+        /// <summary>
+        /// Baileys <c>shouldSyncHistoryMessage</c>: whether a history sync notification is processed. The default syncs everything except
+        /// the FULL history type (Baileys default).
+        /// </summary>
+        public Func<Message.Types.HistorySyncNotification, bool> ShouldSyncHistoryMessage { get; set; } = DefaultShouldSyncHistoryMessage;
 
-        public bool ShouldIgnoreJid(string jid = "")
-        {
-            return false;
-        }
+        /// <summary>
+        /// Baileys <c>shouldIgnoreJid</c>: jids for which no event is emitted and whose messages are not decrypted. The default ignores nothing.
+        /// </summary>
+        public Func<string, bool> ShouldIgnoreJid { get; set; } = _ => false;
 
         private static string Root
         {
@@ -111,26 +141,33 @@ namespace BaileysCSharp.Core.Types
             return new SignalRepository(auth, null, logger ?? Logger, pnToLid, TimeProvider);
         }
 
-        internal Message PatchMessageBeforeSending(Message message, string[] jids)
-        {
-            return message;
-        }
+        /// <summary>
+        /// Baileys <c>patchMessageBeforeSending</c>: last chance to change the message before it is encoded and encrypted; receives the recipient
+        /// jids (empty for newsletters). The default returns the message unchanged. (Baileys' per-recipient result list is not supported: one patched
+        /// message is used for all recipients.)
+        /// </summary>
+        public Func<Message, string[], Message> PatchMessageBeforeSending { get; set; } = (message, _) => message;
+
+        private string? cacheRoot;
 
         /// <summary>
-        /// <c>&lt;assembly dir&gt;/&lt;SessionName&gt;</c>, created on first access. Not used by the library any more: the auth folder is whatever the
-        /// application passes to <see cref="MultiFileAuthState.OpenAsync"/>, and the LiteDB store location is chosen by the application.
+        /// Folder for per-session files. Set an explicit path (relative paths are made absolute) to keep it away from the assembly folder
+        /// (read-only installs); when not set it is <c>&lt;assembly dir&gt;/&lt;SessionName&gt;</c>. Created on first access. The library does not
+        /// read it itself: the auth folder is what the application passes to <see cref="MultiFileAuthState.OpenAsync"/> and the store location
+        /// is chosen by the application.
         /// </summary>
         public string CacheRoot
         {
             get
             {
-                var path = Path.Combine(Root, SessionName);
+                var path = cacheRoot ?? Path.Combine(Root, SessionName ?? "session");
                 if (!Directory.Exists(path))
                 {
                     Directory.CreateDirectory(path);
                 }
                 return path;
             }
+            set => cacheRoot = string.IsNullOrWhiteSpace(value) ? null : Path.GetFullPath(value);
         }
     }
 }

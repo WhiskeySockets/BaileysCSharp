@@ -135,9 +135,20 @@ namespace BaileysCSharp.Core.Utils
             };
             payload.WebInfo = new WebInfo()
             {
-                WebSubPlatform = WebInfo.Types.WebSubPlatform.WebBrowser
+                WebSubPlatform = GetWebSubPlatform(config)
             };
             return payload;
+        }
+
+        /// <summary>Baileys <c>getWebInfo</c>: a Mac OS / Windows "Desktop" browser with full history sync announces the desktop sub platform.</summary>
+        internal static WebInfo.Types.WebSubPlatform GetWebSubPlatform(SocketConfig config)
+        {
+            if (config.SyncFullHistory && config.Browser.Length > 1 && config.Browser[1] == "Desktop")
+            {
+                if (config.Browser[0] == "Mac OS") return WebInfo.Types.WebSubPlatform.Darwin;
+                if (config.Browser[0] == "Windows") return WebInfo.Types.WebSubPlatform.WinHybrid;
+            }
+            return WebInfo.Types.WebSubPlatform.WebBrowser;
         }
 
         private static UserAgent GetUserAgent(SocketConfig config)
@@ -159,7 +170,7 @@ namespace BaileysCSharp.Core.Utils
                 Device = "Dekstop",
                 OsBuildNumber = "0.1",
                 LocaleLanguageIso6391 = "en",
-                LocaleCountryIso31661Alpha2 = "US",
+                LocaleCountryIso31661Alpha2 = config.CountryCode,
             };
         }
 

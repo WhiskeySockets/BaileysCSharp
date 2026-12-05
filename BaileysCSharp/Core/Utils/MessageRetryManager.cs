@@ -39,12 +39,48 @@ namespace BaileysCSharp.Core.Utils
     public readonly record struct SessionRecreateDecision(bool Recreate, string Reason);
 
     /// <summary>
+    /// Baileys <c>msgRetryCounterCache</c>: where the retry counters of messages (message id, and <c>id:participant</c> for re-sends) are kept.
+    /// Supply one through <see cref="Types.SocketConfig.MsgRetryCounterCache"/> to share counters (for example across instances); expiry is up to the implementation.
+    /// </summary>
+    public interface IMsgRetryCounterCache
+    {
+        bool TryGet(string key, out int value);
+        void Set(string key, int value);
+        void Remove(string key);
+    }
+
+    /// <summary>
     /// Port of Baileys <c>MessageRetryManager</c>: a bounded recent-sent-messages cache (so retry receipts can be answered without the
     /// application's <c>getMessage</c>), per-message retry counters, MAC-error aware session recreation decisions, base-key dedupe and
     /// delayed phone (placeholder resend) requests. Thread-safe; all time comes from a <see cref="TimeProvider"/>.
     /// </summary>
     public sealed class MessageRetryManager : IDisposable
     {
+        /// <summary>Counter store used by the retry manager: a LRU/TTL cache by default, or the application's <c>MsgRetryCounterCache</c>.</summary>
+        private interface ICounterStore
+        {
+            bool TryGet(string key, out int value);
+            void Set(string key, int value);
+            void Remove(string key);
+            void Clear();
+        }
+
+        private sealed class LruCounterStore(LruTtlCache<string, int> cache) : ICounterStore
+        {
+            public bool TryGet(string key, out int value) => cache.TryGet(key, out value);
+            public void Set(string key, int value) => cache.Set(key, value);
+            public void Remove(string key) => cache.Remove(key);
+            public void Clear() => cache.Clear();
+        }
+
+        private sealed class ExternalCounterStore(IMsgRetryCounterCache cache) : ICounterStore
+        {
+            public bool TryGet(string key, out int value) => cache.TryGet(key, out value);
+            public void Set(string key, int value) => cache.Set(key, value);
+            public void Remove(string key) => cache.Remove(key);
+            public void Clear() { } // owned by the application
+        }
+
         /// <summary>Number of sent messages cached for handling retry receipts.</summary>
         public const int RecentMessagesSize = 512;
         public static readonly TimeSpan RecentMessagesTtl = TimeSpan.FromMinutes(5);
@@ -67,14 +103,14 @@ namespace BaileysCSharp.Core.Utils
         private readonly LruTtlCache<string, RecentMessage> _recentMessages;
         private readonly Dictionary<string, string> _messageKeyIndex = new(StringComparer.Ordinal);
         private readonly LruTtlCache<string, long> _sessionRecreateHistory;
-        private readonly LruTtlCache<string, int> _retryCounters;
-        private readonly LruTtlCache<string, int> _resendCounters;
+        private readonly ICounterStore _retryCounters;
+        private readonly ICounterStore _resendCounters;
         private readonly LruTtlCache<string, byte[]> _baseKeys;
         private readonly Dictionary<string, ITimer> _pendingPhoneRequests = new(StringComparer.Ordinal);
         private readonly RetryStatistics _statistics = new();
         private bool _disposed;
 
-        public MessageRetryManager(ILogger logger, int maxMsgRetryCount, TimeProvider? timeProvider = null, int recentMessagesSize = RecentMessagesSize)
+        public MessageRetryManager(ILogger logger, int maxMsgRetryCount, TimeProvider? timeProvider = null, int recentMessagesSize = RecentMessagesSize, IMsgRetryCounterCache? counterCache = null)
         {
             _logger = logger;
             _maxMsgRetryCount = maxMsgRetryCount;
@@ -82,9 +118,9 @@ namespace BaileysCSharp.Core.Utils
 
             _recentMessages = new LruTtlCache<string, RecentMessage>(recentMessagesSize, RecentMessagesTtl, _time, updateAgeOnGet: false, onRemoved: OnRecentMessageRemoved);
             _sessionRecreateHistory = new LruTtlCache<string, long>(CounterCacheSize, RecreateSessionTimeout * 2, _time, false);
-            _retryCounters = new LruTtlCache<string, int>(CounterCacheSize, RetryCounterTtl, _time, updateAgeOnGet: true);
+            _retryCounters = counterCache != null ? new ExternalCounterStore(counterCache) : new LruCounterStore(new LruTtlCache<string, int>(CounterCacheSize, RetryCounterTtl, _time, updateAgeOnGet: true));
             _baseKeys = new LruTtlCache<string, byte[]>(BaseKeyCacheSize, RetryCounterTtl, _time, false);
-            _resendCounters = new LruTtlCache<string, int>(CounterCacheSize, ResendCounterTtl, _time, false);
+            _resendCounters = counterCache != null ? new ExternalCounterStore(counterCache) : new LruCounterStore(new LruTtlCache<string, int>(CounterCacheSize, ResendCounterTtl, _time, false));
         }
 
         public int MaxMsgRetryCount { get => Volatile.Read(ref _maxMsgRetryCount); set => Volatile.Write(ref _maxMsgRetryCount, value); }

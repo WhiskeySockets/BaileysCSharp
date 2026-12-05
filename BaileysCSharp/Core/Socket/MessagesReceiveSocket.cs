@@ -1,4 +1,4 @@
-using BaileysCSharp.Core.Auth;
+﻿using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Signal.Group;
@@ -1152,7 +1152,7 @@ namespace BaileysCSharp.Core.Socket
 
         /// <summary>Baileys <c>callOfferCache</c>: offers of calls in progress, 5 minute TTL.</summary>
         private CallOfferCache? callOffers;
-        private CallOfferCache CallOffers => callOffers ??= new CallOfferCache(SocketConfig.TimeProvider);
+        private CallOfferCache CallOffers => callOffers ??= SocketConfig.CallOfferCache ?? new CallOfferCache(SocketConfig.TimeProvider);
 
         /// <summary>
         /// Baileys <c>handleCall</c>: turns a <c>call</c> stanza into a <see cref="WaCallEvent"/> (emitted as the <c>call</c> event) and acks it.

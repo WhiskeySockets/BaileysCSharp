@@ -1,4 +1,4 @@
-using BaileysCSharp.Core.Auth;
+﻿using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Types;
@@ -49,7 +49,7 @@ namespace BaileysCSharp.Core.Socket
         public ChatSocket([NotNull] SocketConfig config) : base(config)
         {
             processingMutex = new ProcessingMutex();
-            PlaceholderResends = new PlaceholderResendCache(config.TimeProvider);
+            PlaceholderResends = config.PlaceholderResendCache ?? new PlaceholderResendCache(config.TimeProvider);
             TcTokens = new TcTokenIndex(Keys, Logger, SocketConfig.TimeProvider);
             events["CB:presence"] = HandlePresenceUpdate;
             events["CB:chatstate"] = HandlePresenceUpdate;
@@ -416,7 +416,7 @@ namespace BaileysCSharp.Core.Socket
 
         private bool ShouldSyncHistoryMessage(Message.Types.HistorySyncNotification historyMsg)
         {
-            return SocketConfig.ShouldSyncHistoryMessage();
+            return SocketConfig.ShouldSyncHistoryMessage(historyMsg);
         }
 
         public async Task CleanDirtyBits(string type, ulong? fromTimestamp = null)

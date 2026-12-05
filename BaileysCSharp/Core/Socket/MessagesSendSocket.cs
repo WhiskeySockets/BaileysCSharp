@@ -35,7 +35,10 @@ namespace BaileysCSharp.Core.Socket
             if (disposing)
             {
                 RetryManager.Dispose();
-                UserDevices.Dispose();
+                if (SocketConfig.UserDevicesCache == null)
+                {
+                    UserDevices.Dispose(); // an injected cache belongs to the application
+                }
             }
         }
 
@@ -52,8 +55,8 @@ namespace BaileysCSharp.Core.Socket
 
         public MessagesSendSocket([NotNull] SocketConfig config) : base(config)
         {
-            RetryManager = new MessageRetryManager(config.Logger, config.MaxMsgRetryCount, config.TimeProvider);
-            UserDevices = new UserDevicesCache(config.TimeProvider, config.Logger);
+            RetryManager = new MessageRetryManager(config.Logger, config.MaxMsgRetryCount, config.TimeProvider, counterCache: config.MsgRetryCounterCache);
+            UserDevices = config.UserDevicesCache ?? new UserDevicesCache(config.TimeProvider, config.Logger);
         }
 
         /// <summary>The <c>receipt</c> stanza of Baileys <c>sendReceipt</c>: <paramref name="timestamp"/> (unix seconds) is added for read receipts.</summary>
@@ -424,7 +427,10 @@ namespace BaileysCSharp.Core.Socket
                 MessageID = fullMsg.Key.Id,
             });
 
-            await UpsertMessage(fullMsg, MessageEventType.Append);
+            if (SocketConfig.EmitOwnEvents)
+            {
+                await UpsertMessage(fullMsg, MessageEventType.Append);
+            }
             return fullMsg;
         }
 
@@ -490,7 +496,10 @@ namespace BaileysCSharp.Core.Socket
                 });
 
                 fullMsg.MessageTimestamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                await UpsertMessage(fullMsg, MessageEventType.Append);
+                if (SocketConfig.EmitOwnEvents)
+                {
+                    await UpsertMessage(fullMsg, MessageEventType.Append);
+                }
 
                 return fullMsg;
             }

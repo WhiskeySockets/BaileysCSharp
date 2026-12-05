@@ -12,7 +12,7 @@ namespace BaileysCSharp.Core.Utils
     /// <summary>Baileys <c>handleNewsletterNotification</c> (messages-recv.ts): the legacy <c>newsletter</c> notification children.</summary>
     public static class NewsletterNotificationUtils
     {
-        public static async Task HandleAsync(BinaryNode node, EventEmitter ev, Func<WebMessageInfo, MessageEventType, Task> upsertMessage, DefaultLogger? logger)
+        public static async Task HandleAsync(BinaryNode node, EventEmitter ev, Func<WebMessageInfo, MessageEventType, Task> upsertMessage, ILogger? logger)
         {
             var from = node.getattr("from") ?? "";
             var author = node.getattr("participant") ?? "";
