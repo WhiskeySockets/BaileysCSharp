@@ -151,17 +151,56 @@ namespace BaileysCSharp.Core.Utils
                 options);
         }
 
+        /// <summary>Baileys <c>generateWAMessageContent</c> (text branch): copies a link preview onto an extended text message.</summary>
+        internal static void ApplyUrlInfo(ExtendedTextMessage ext, WAUrlInfo? urlInfo)
+        {
+            if (urlInfo == null)
+            {
+                return;
+            }
+
+            ext.MatchedText = urlInfo.MatchedText ?? "";
+            if (urlInfo.JpegThumbnail != null)
+            {
+                ext.JpegThumbnail = Google.Protobuf.ByteString.CopyFrom(urlInfo.JpegThumbnail);
+            }
+            ext.Description = urlInfo.Description ?? "";
+            ext.Title = urlInfo.Title ?? "";
+            ext.PreviewType = ExtendedTextMessage.Types.PreviewType.None;
+
+            var img = urlInfo.HighQualityThumbnail;
+            if (img != null)
+            {
+                ext.ThumbnailDirectPath = img.DirectPath;
+                ext.MediaKey = img.MediaKey;
+                ext.MediaKeyTimestamp = img.MediaKeyTimestamp;
+                ext.ThumbnailWidth = img.Width;
+                ext.ThumbnailHeight = img.Height;
+                ext.ThumbnailSha256 = img.FileSha256;
+                ext.ThumbnailEncSha256 = img.FileEncSha256;
+            }
+        }
+
         public static async Task<Message> GenerateWAMessageContent<T>(T message, IMessageContentGenerationOptions? options = null) where T : IAnyMessageContent
         {
             var m = new Message();
 
             if (message is TextMessageContent text)
             {
-                m.ExtendedTextMessage = new ExtendedTextMessage()
+                var extContent = new ExtendedTextMessage()
                 {
                     Text = text.Text,
                 };
 
+                // Baileys: an explicit linkPreview wins, otherwise one is generated from the first URL of the text
+                var urlInfo = text.LinkPreview;
+                if (urlInfo == null && !text.DisableLinkPreview)
+                {
+                    urlInfo = await LinkPreviewUtil.GenerateLinkPreviewIfRequired(text.Text, options?.GetUrlInfo, options?.Logger).ConfigureAwait(false);
+                }
+                ApplyUrlInfo(extContent, urlInfo);
+
+                m.ExtendedTextMessage = extContent;
                 ///TODO generateLinkPreviewIfRequired
             }
             else if (message is ContactMessageContent contact)
@@ -318,7 +357,7 @@ namespace BaileysCSharp.Core.Utils
             var requiresAudioBackground = options?.BackgroundColor != null && mediaType == "Audio" && uploadData.Ptt;
             var requiresOriginalForSomeProcessing = requiresDurationComputation || requiresThumbnailComputation;
 
-            var result = EncryptedStream(uploadData.Media, mediaType);
+            await using var result = await EncryptedStreamAsync(uploadData.Media, mediaType).ConfigureAwait(false);
 
             // url safe Base64 encode the SHA256 hash of the body
 
@@ -339,7 +378,7 @@ namespace BaileysCSharp.Core.Utils
                 if (message is VideoMessageContent video)
                 {
                     var thumnailUpload = video.ExtractThumbnail();
-                    var thumnailResult = EncryptedStream(thumnailUpload.Media, "thumbnail-link");
+                    await using var thumnailResult = await EncryptedStreamAsync(thumnailUpload.Media, "thumbnail-link").ConfigureAwait(false);
                     var thumbnail = await options.Upload(thumnailResult.EncWriteStream, new MediaUploadOptions()
                     {
                         FileEncSha256B64 = thumnailResult.FileEncSha256.ToBase64(),
@@ -374,71 +413,6 @@ namespace BaileysCSharp.Core.Utils
             return m;
         }
 
-        private static MediaEncryptResult EncryptedStream(Stream media, string mediaType)
-        {
-            var memroyStream = new MemoryStream();
-            media.Position = 0;
-            media.CopyTo(memroyStream);
-
-            var data = memroyStream.ToArray();
-            byte[] encrypted = [];
-            //var mediaKey = KeyHelper.RandomBytes(32);
-            var mediaKey = Convert.FromBase64String("SrRqGYETTwGcZal0sSwL5NXYc5uGWQK3N+DQ1kqq2aA=");
-            var mediaKeys = GetMediaKeys(mediaKey, mediaType);
-
-            var hmac = new HMACSHA256(mediaKeys.MacKey);
-            SHA256 sha256Plain = SHA256.Create();
-            SHA256 sha256Enc = SHA256.Create();
-
-            Append(hmac, mediaKeys.IV, false);
-
-            using (Aes aesAlg = Aes.Create())
-            {
-                aesAlg.KeySize = 256;
-                aesAlg.Key = mediaKeys.CipherKey;
-                aesAlg.IV = mediaKeys.IV;
-                aesAlg.Mode = CipherMode.CBC;
-
-                // Create a decryptor to perform the stream transform
-                ICryptoTransform encryptor = aesAlg.CreateEncryptor(aesAlg.Key, aesAlg.IV);
-
-
-                using (MemoryStream msEncrypt = new MemoryStream())
-                {
-                    using (CryptoStream csEncrypt = new CryptoStream(msEncrypt, encryptor, CryptoStreamMode.Write))
-                    {
-                        csEncrypt.Write(data);
-                        encrypted = msEncrypt.ToArray();
-                        //Plain
-                        sha256Plain.TransformFinalBlock(data, 0, data.Length);
-
-                        var size = encrypted.Length;
-                        csEncrypt.FlushFinalBlock();
-                        encrypted = msEncrypt.ToArray();
-                        Append(hmac, encrypted, true);
-                        sha256Enc.TransformBlock(encrypted, 0, encrypted.Length, encrypted, 0);
-                    }
-                }
-            }
-
-            var mac = hmac.Hash.Slice(0, 10);
-            sha256Enc.TransformFinalBlock(mac, 0, mac.Length);
-            var encWriteStream = new MemoryStream();
-            encWriteStream.Write(encrypted);
-            encWriteStream.Write(mac);
-            encWriteStream.Position = 0;
-
-
-            return new MediaEncryptResult()
-            {
-                EncWriteStream = encWriteStream,
-                FileEncSha256 = sha256Enc.Hash,
-                FileLength = (ulong)memroyStream.Length,
-                FileSha256 = sha256Plain.Hash,
-                Mac = mac,
-                MediaKey = mediaKey,
-            };
-        }
 
         public static void Append(HMACSHA256 hmac, byte[] buffer, bool isFinal)
         {

@@ -493,8 +493,11 @@ namespace BaileysCSharp.Core.Socket
                     HandleGroupNotification(node, child, result);
                     break;
                 case "mediaretry":
-                    var @event = DecodeMediaRetryNode(node);
-                    ///TODO MEDIA RETRY
+                    var @event = MediaRetryUtil.DecodeMediaRetryNode(node);
+                    EV.Emit(BaileysEvents.MessagesMediaUpdate, (IReadOnlyList<MessageMediaUpdate>)new List<MessageMediaUpdate>
+                    {
+                        new MessageMediaUpdate(@event.Key, @event.Media?.CipherText, @event.Media?.IV, @event.Error),
+                    });
                     break;
                 case "encrypt":
                     await HandleEncryptNotification(node);
@@ -663,34 +666,57 @@ namespace BaileysCSharp.Core.Socket
             });
         }
 
-        private RetryNode DecodeMediaRetryNode(BinaryNode node)
+
+        /// <summary>
+        /// Baileys <c>updateMediaMessage</c> (messages-send.ts): asks the phone to re-upload the media of <paramref name="message"/> (expired
+        /// <c>directPath</c>) and stores the new direct path and url on the message. Throws the <see cref="Boom"/> of a failed re-upload.
+        /// </summary>
+        public async Task<WebMessageInfo> UpdateMediaMessage(WebMessageInfo message, CancellationToken ct = default)
         {
-            var rmrNode = GetBinaryNodeChild(node, "rmr");
-            var @event = new RetryNode();
+            var content = MediaRetryUtil.AssertMediaContent(message.Message);
+            var mediaKey = content.MediaKey;
+            var node = MediaRetryUtil.EncryptMediaRetryRequest(message.Key, mediaKey, Creds.Me.ID);
 
-            var errorNode = GetBinaryNodeChild(node, "error");
-            if (errorNode != null)
+            // subscribe before sending so the reply cannot be missed
+            var waiter = EV.WaitForEvent(BaileysEvents.MessagesMediaUpdate, updates => updates.Any(u => u.Key.Id == message.Key.Id),
+                TimeSpan.FromMilliseconds(SocketConfig.DefaultQueryTimeoutMs), ct);
+            await SendNodeAsync(node, ct).ConfigureAwait(false);
+
+            IReadOnlyList<MessageMediaUpdate> updates;
+            try
             {
-                var errorCode = errorNode.attrs["code"];
-                @event.Error = new Boom($"Failed to re-upload media ({errorCode})", new BoomData(MediaMessageUtil.GetStatusCodeForMediaRetry(errorCode), errorNode.attrs));
+                updates = await waiter.ConfigureAwait(false);
             }
-            else
+            catch (TimeoutException)
             {
-                var encryptedInfoNode = GetBinaryNodeChild(node, "encrypt");
-                var ciphertext = GetBinaryNodeChildBuffer(encryptedInfoNode, "enc_p");
-                var iv = GetBinaryNodeChildBuffer(encryptedInfoNode, "enc_iv");
-
-                if (ciphertext != null && iv != null)
-                {
-                    @event.Media = new RetryMedia { CipherText = ciphertext, IV = iv };
-                }
-                else
-                {
-                    @event.Error = new Boom("Failed to re-upload media (missing ciphertext)", new BoomData(404));
-                }
+                throw new Boom("Timed out waiting for the media re-upload", new BoomData(408));
             }
 
-            return @event;
+            var result = updates.First(u => u.Key.Id == message.Key.Id);
+            if (result.Error != null)
+            {
+                throw result.Error;
+            }
+
+            var media = MediaRetryUtil.DecryptMediaRetryData(result.Ciphertext!, result.Iv!, mediaKey, result.Key.Id);
+            if (media.Result != MediaRetryNotification.Types.ResultType.Success)
+            {
+                throw new Boom($"Media re-upload failed by device ({media.Result})", new BoomData(MediaMessageUtil.GetStatusCodeForMediaRetry(((int)media.Result).ToString())));
+            }
+
+            content.SetDirectPath(media.DirectPath, MediaMessageUtil.GetUrlFromDirectPath(media.DirectPath));
+            Logger.Debug(new { media.DirectPath, key = result.Key }, "media update successful");
+
+            EV.Emit(BaileysEvents.MessagesUpdate, (IReadOnlyList<MessageUpdate>)new List<MessageUpdate>
+            {
+                new MessageUpdate
+                {
+                    Key = message.Key,
+                    Update = new MessageUpdateModel { Key = message.Key, Message = message.Message },
+                },
+            });
+
+            return message;
         }
 
         /// <summary>

@@ -85,11 +85,12 @@ namespace BaileysCSharp.Core.Types.Sending.Media
             File.WriteAllBytes(temp, copy);
             var path = Path.GetDirectoryName(temp);
             var output = Path.Combine(path, $"{Guid.NewGuid()}.png");
-            var bitmap = FFMpeg.Snapshot(temp, output, new Size(32, 32), TimeSpan.FromSeconds(1));
-
-            while (!File.Exists(output))
+            // FFMpeg.Snapshot is synchronous: the file is complete once it returns
+            FFMpeg.Snapshot(temp, output, new Size(32, 32), TimeSpan.FromSeconds(1));
+            if (!File.Exists(output))
             {
-                Thread.Sleep(100);
+                File.Delete(temp);
+                throw new FileNotFoundException("video thumbnail was not generated", output);
             }
 
             var buffer = File.ReadAllBytes(output);

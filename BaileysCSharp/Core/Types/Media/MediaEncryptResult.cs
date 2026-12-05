@@ -10,13 +10,18 @@ using static Proto.Message.Types;
 namespace BaileysCSharp.Core.Types.Media
 {
 
-    public class MediaEncryptResult
+    public class MediaEncryptResult : IAsyncDisposable, IDisposable
     {
-        public MemoryStream EncWriteStream { get; set; }
+        public Stream EncWriteStream { get; set; }
         public byte[] MediaKey { get; set; }
         public byte[] Mac { get; set; }
         public byte[] FileEncSha256 { get; set; }
         public byte[] FileSha256 { get; set; }
         public ulong FileLength { get; set; }
+
+        /// <summary>Disposes (and so deletes) the temp file behind <see cref="EncWriteStream"/>.</summary>
+        public void Dispose() => EncWriteStream?.Dispose();
+
+        public ValueTask DisposeAsync() => EncWriteStream?.DisposeAsync() ?? ValueTask.CompletedTask;
     }
 }

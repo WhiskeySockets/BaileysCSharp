@@ -8,6 +8,9 @@ namespace BaileysCSharp.Core.Types.Sending.Interfaces
         public DefaultLogger Logger { get; set; }
         public string? MediaTypeOveride { get; set; }
 
-        public Func<MemoryStream, MediaUploadOptions, Task<MediaUploadResult>> Upload { get; set; }
+        public Func<Stream, MediaUploadOptions, Task<MediaUploadResult>> Upload { get; set; }
+
+        /// <summary>Baileys <c>getUrlInfo</c>: builds the link preview of an URL found in a text message. Null means no automatic previews.</summary>
+        public Func<string, Task<WAUrlInfo?>>? GetUrlInfo { get; set; }
     }
 }

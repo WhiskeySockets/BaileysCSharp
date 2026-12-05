@@ -54,6 +54,17 @@ namespace BaileysCSharp.Core.Types
         public bool EnableRecentMessageCache { get; set; } = true;
         /// <summary>Recreate the Signal session on repeated retries (Baileys <c>enableAutoSessionRecreation</c>).</summary>
         public bool EnableAutoSessionRecreation { get; set; } = true;
+
+        /// <summary>Hosts tried for media uploads before the ones of the media connection (Baileys <c>customUploadHosts</c>).</summary>
+        public string[]? CustomUploadHosts { get; set; }
+        /// <summary>Fetch an Open Graph preview for text messages with an https URL that carry no preview (Baileys always passes <c>getUrlInfo</c>).</summary>
+        public bool GenerateLinkPreview { get; set; } = true;
+        /// <summary>Preview thumbnail width in px (Baileys <c>linkPreviewImageThumbnailWidth</c>).</summary>
+        public int LinkPreviewImageThumbnailWidth { get; set; } = 192;
+        /// <summary>Upload the preview image as <c>thumbnail-link</c> media (Baileys <c>generateHighQualityLinkPreview</c>).</summary>
+        public bool GenerateHighQualityLinkPreview { get; set; }
+        /// <summary>Timeout of each link preview fetch in ms (Baileys uses 3000).</summary>
+        public int LinkPreviewFetchTimeoutMs { get; set; } = 3000;
         public DefaultLogger Logger { get; set; }
         public bool Mobile => false;//For Now only multi device api
         /// <summary>Creds and key store. The socket wraps the key store itself (cache + transactions, like Baileys); it stays owned by the caller.</summary>

@@ -364,9 +364,26 @@ namespace BaileysCSharp.Core.Socket
         }
 
 
-        protected async Task<MediaUploadResult> WaUploadToServer(MemoryStream stream, MediaUploadOptions options)
+        protected async Task<MediaUploadResult> WaUploadToServer(Stream stream, MediaUploadOptions options)
         {
             return await MediaMessageUtil.GetWAUploadToServer(SocketConfig, stream, options, RefreshMediaConn);
+        }
+
+        /// <summary>Baileys <c>getUrlInfo</c> option of <c>sendMessage</c>: link preview fetcher configured from <see cref="SocketConfig"/>, or null when disabled.</summary>
+        private Func<string, Task<WAUrlInfo?>>? BuildGetUrlInfo()
+        {
+            if (!SocketConfig.GenerateLinkPreview)
+            {
+                return null;
+            }
+
+            return text => LinkPreviewUtil.GetUrlInfoAsync(text, new LinkPreviewOptions
+            {
+                ThumbnailWidth = SocketConfig.LinkPreviewImageThumbnailWidth,
+                FetchTimeoutMs = SocketConfig.LinkPreviewFetchTimeoutMs,
+                Logger = Logger,
+                UploadImage = SocketConfig.GenerateHighQualityLinkPreview ? WaUploadToServer : null,
+            });
         }
 
 
@@ -438,7 +455,8 @@ namespace BaileysCSharp.Core.Socket
                 {
                     UserJid = userJid,
                     Logger = Logger,
-                    Upload = WaUploadToServer
+                    Upload = WaUploadToServer,
+                    GetUrlInfo = BuildGetUrlInfo()
                 });
 
                 var deleteModel = content as IDeleteable;
