@@ -35,9 +35,45 @@ namespace BaileysCSharp.Core.Signal
         public ISignalKeyStore Keys { get; set; }
 
 
+        /// <summary>Trust on first use, as WhatsApp Web and Baileys: every identity is trusted (changes are detected by <see cref="SaveIdentityAsync"/>).</summary>
         public bool IsTrustedIdentity(string fqAddr, ByteString identityKey)
         {
             return true;
+        }
+
+        /// <summary>Baileys <c>loadIdentityKey</c>: the stored identity key of the signal address (resolved to its LID address), or null.</summary>
+        public async Task<byte[]?> LoadIdentityKeyAsync(string id)
+        {
+            var wireJid = await ResolveLidSignalAddressAsync(id).ConfigureAwait(false);
+            return await Keys.GetOneAsync(SignalKeyTypes.IdentityKey, wireJid).ConfigureAwait(false);
+        }
+
+        /// <summary>
+        /// Baileys <c>saveIdentity</c>: stores the identity key of the signal address. When it differs from the stored one the session
+        /// is dropped and the key replaced (returns true); a first-seen key is stored (TOFU, returns true); an unchanged key returns false.
+        /// </summary>
+        public async Task<bool> SaveIdentityAsync(string id, byte[] identityKey)
+        {
+            var wireJid = await ResolveLidSignalAddressAsync(id).ConfigureAwait(false);
+            var existing = await Keys.GetOneAsync(SignalKeyTypes.IdentityKey, wireJid).ConfigureAwait(false);
+
+            if (existing != null && !existing.AsSpan().SequenceEqual(identityKey))
+            {
+                var set = new SignalDataSet()
+                    .Set(SignalKeyTypes.Session, wireJid, null)
+                    .Set(SignalKeyTypes.IdentityKey, wireJid, identityKey);
+                if (LegacyAddressId(wireJid) is { } legacy) set.Set(SignalKeyTypes.Session, legacy, null);
+                await Keys.SetAsync(set).ConfigureAwait(false);
+                return true;
+            }
+
+            if (existing == null)
+            {
+                await Keys.SetOneAsync(SignalKeyTypes.IdentityKey, wireJid, identityKey).ConfigureAwait(false);
+                return true;
+            }
+
+            return false;
         }
 
 

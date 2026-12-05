@@ -1,6 +1,7 @@
 ﻿using Proto;
 using System.Diagnostics.CodeAnalysis;
 using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Signal.Group;
 using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Types;
@@ -53,6 +54,105 @@ namespace BaileysCSharp.Core.Socket
         {
             RetryManager = new MessageRetryManager(config.Logger, config.MaxMsgRetryCount, config.TimeProvider);
             UserDevices = new UserDevicesCache(config.TimeProvider, config.Logger);
+        }
+
+        /// <summary>The <c>receipt</c> stanza of Baileys <c>sendReceipt</c>: <paramref name="timestamp"/> (unix seconds) is added for read receipts.</summary>
+        internal static BinaryNode BuildReceiptNode(string jid, string? participant, IReadOnlyList<string> messageIds, string type, long timestamp)
+        {
+            if (messageIds == null || messageIds.Count == 0)
+            {
+                throw new Boom("missing ids in receipt");
+            }
+
+            var node = new BinaryNode("receipt");
+            node.attrs["id"] = messageIds[0];
+
+            if (type == MessageReceiptType.Read || type == MessageReceiptType.ReadSelf)
+            {
+                node.attrs["t"] = timestamp.ToString();
+            }
+
+            if (type == MessageReceiptType.Sender && (IsPnUser(jid) || IsLidUser(jid)))
+            {
+                node.attrs["recipient"] = jid;
+                node.attrs["to"] = participant!;
+            }
+            else
+            {
+                node.attrs["to"] = jid;
+                if (!string.IsNullOrEmpty(participant))
+                {
+                    node.attrs["participant"] = participant;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(type))
+            {
+                node.attrs["type"] = type;
+            }
+
+            if (messageIds.Count > 1)
+            {
+                node.content = new BinaryNode("list")
+                {
+                    content = messageIds.Skip(1).Select(id =>
+                    {
+                        var item = new BinaryNode("item");
+                        item.attrs["id"] = id;
+                        return item;
+                    }).ToArray()
+                };
+            }
+
+            return node;
+        }
+
+        /// <summary>Baileys <c>sendReceipt</c>: generic receipt (delivery, read, played, ...).</summary>
+        public async Task SendReceipt(string jid, string? participant, IReadOnlyList<string> messageIds, string type)
+        {
+            var node = BuildReceiptNode(jid, participant, messageIds, type, SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds());
+            Logger.Debug(new { node.attrs, messageIds }, "sending receipt for messages");
+            await SendNodeAsync(node).ConfigureAwait(false);
+        }
+
+        /// <summary>Baileys <c>aggregateMessageKeysNotFromMe</c>: keys not sent by us grouped by chat and participant.</summary>
+        internal static List<(string Jid, string? Participant, List<string> MessageIds)> AggregateMessageKeysNotFromMe(IEnumerable<MessageKey> keys)
+        {
+            var map = new Dictionary<string, (string Jid, string? Participant, List<string> MessageIds)>();
+            foreach (var key in keys)
+            {
+                if (key.FromMe) continue;
+                var uqKey = $"{key.RemoteJid}:{(string.IsNullOrEmpty(key.Participant) ? "" : key.Participant)}";
+                if (!map.TryGetValue(uqKey, out var group))
+                {
+                    group = (key.RemoteJid, string.IsNullOrEmpty(key.Participant) ? null : key.Participant, new List<string>());
+                    map[uqKey] = group;
+                }
+                group.MessageIds.Add(key.Id);
+            }
+            return map.Values.ToList();
+        }
+
+        /// <summary>Baileys <c>sendReceipts</c>: bulk receipts for keys of different chats and participants (own messages are skipped).</summary>
+        public async Task SendReceipts(IEnumerable<MessageKey> keys, string type)
+        {
+            foreach (var (jid, participant, messageIds) in AggregateMessageKeysNotFromMe(keys))
+            {
+                await SendReceipt(jid, participant, messageIds, type).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>The receipt type for reading: <c>read</c> when the readreceipts privacy is <c>all</c>, else <c>read-self</c>.</summary>
+        internal static string ReadReceiptType(IReadOnlyDictionary<string, string>? privacySettings)
+            => privacySettings != null && privacySettings.TryGetValue("readreceipts", out var value) && value == "all"
+                ? MessageReceiptType.Read
+                : MessageReceiptType.ReadSelf;
+
+        /// <summary>Baileys <c>readMessages</c>: marks messages as read; the receipt type follows the (cached) readreceipts privacy setting.</summary>
+        public async Task ReadMessages(IEnumerable<MessageKey> keys)
+        {
+            var privacySettings = await FetchPrivacySettings().ConfigureAwait(false);
+            await SendReceipts(keys, ReadReceiptType(privacySettings)).ConfigureAwait(false);
         }
 
         /// <summary>The wire jid of a device: its own jid when known, else user and device on the server of the conversation.</summary>

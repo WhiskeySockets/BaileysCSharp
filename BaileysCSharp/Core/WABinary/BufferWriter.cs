@@ -25,7 +25,8 @@ namespace BaileysCSharp.Core.WABinary
             Node = node;
 
 
-            var validAttributes = Node.attrs.Where(x => !string.IsNullOrEmpty(x.Key)).Select(x => x.Key).ToList();
+            // like Baileys, attributes without a value (null) are neither counted nor written
+            var validAttributes = (Node.attrs ?? new Dictionary<string, string>()).Where(x => !string.IsNullOrEmpty(x.Key) && x.Value != null).Select(x => x.Key).ToList();
             WriteListStart(2 * validAttributes.Count + 1 + (Node.content != null ? 1 : 0));
             WriteString(Node.tag);
 

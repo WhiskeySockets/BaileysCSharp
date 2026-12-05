@@ -47,6 +47,7 @@ namespace BaileysCSharp.Core.Socket
 
         protected MessagesReceiveSocket([NotNull] SocketConfig config) : base(config)
         {
+            identityAssertDebounce = new IdentityDebounceCache(config.TimeProvider);
             events["CB:message"] = node => ProcessNode(OfflineNodeTypes.Message, node, "processing message", HandleMessage);
             events["CB:call"] = node => ProcessNode(OfflineNodeTypes.Call, node, "handling call", HandleCall);
             events["CB:receipt"] = node => ProcessNode(OfflineNodeTypes.Receipt, node, "handling receipt", HandleReceipt);
@@ -551,18 +552,33 @@ namespace BaileysCSharp.Core.Socket
             }
             else
             {
-                var identityNode = GetBinaryNodeChild(node, "identity");
-                if (identityNode != null)
-                {
-                    Logger.Info(new { jid = from }, "identity changed");
-                    // not handling right now
-                    // signal will override new identity anyway
-                }
-                else
+                var result = await HandleIdentityChange(node).ConfigureAwait(false);
+                if (result.Action == IdentityChangeAction.NoIdentityNode)
                 {
                     Logger.Info(new { node }, "unknown encrypt notification");
                 }
             }
+        }
+
+        /// <summary>Per-jid debounce of identity-change session refreshes (Baileys <c>identityAssertDebounce</c>).</summary>
+        private readonly IdentityDebounceCache identityAssertDebounce;
+
+        /// <summary>
+        /// Baileys <c>handleIdentityChange</c> as used by <c>handleEncryptNotification</c>: a contact's identity changed, so its session is
+        /// re-established (unless self, companion device, debounced, no session or offline). Before the refresh our privacy token is re-issued.
+        /// </summary>
+        internal Task<IdentityChangeResult> HandleIdentityChange(BinaryNode node)
+        {
+            return IdentityChangeHandler.HandleAsync(node, new IdentityChangeContext
+            {
+                MeId = Creds.Me?.ID,
+                MeLid = Creds.Me?.LID,
+                ValidateSession = jid => Repository.ValidateSessionAsync(jid),
+                AssertSessions = (jids, force) => AssertSessions(jids.ToList(), force),
+                DebounceCache = identityAssertDebounce,
+                Logger = Logger,
+                OnBeforeSessionRefresh = ReissueTcTokenAfterIdentityChange,
+            });
         }
 
         private RetryNode DecodeMediaRetryNode(BinaryNode node)
@@ -1156,11 +1172,8 @@ namespace BaileysCSharp.Core.Socket
                             else if (msgKey.FromMe) // message was sent by us from a different device
                             {
                                 type = MessageReceiptType.Sender;
-                                // need to specially handle this case
-                                if (JidUtils.IsJidUser(msg.Author))
-                                {
-                                    participant = msg.Author;
-                                }
+                                // need to specially handle this case (Baileys: LID chats are answered to the author device)
+                                participant = SenderReceiptParticipant(msgKey, participant, msg.Author);
                             }
                             else if (!SendActiveReceipts)
                             {
@@ -1224,58 +1237,12 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
-        private async Task SendReceiptAsync(string jid, string? participant, string type, params string[] messageIds)
-        {
+        /// <summary>Baileys handleMessage: for a message sent by our other device the receipt goes to the author when the chat is a LID one (by <c>remoteJid</c> or <c>remoteJidAlt</c>), else to the raw key participant.</summary>
+        internal static string? SenderReceiptParticipant(MessageKey key, string? participant, string? author)
+            => JidUtils.IsLidUser(key.RemoteJid ?? "") || JidUtils.IsLidUser(key.RemoteJidAlt ?? "") ? author : participant;
 
-            var node = new BinaryNode("receipt")
-            {
-                attrs = new Dictionary<string, string>()
-                    {
-                        {"id", messageIds[0] },
-                    },
-            };
-            if (type == MessageReceiptType.Read || type == MessageReceiptType.ReadSelf)
-            {
-                node.attrs["t"] = DateTime.UtcNow.UnixTimestampSeconds().ToString();
-            }
-            if (type == MessageReceiptType.Sender && JidUtils.IsJidUser(jid))
-            {
-                node.attrs["recipient"] = jid;
-                if (!string.IsNullOrWhiteSpace(participant))
-                {
-                    node.attrs["to"] = participant;
-                }
-            }
-            else
-            {
-                node.attrs["to"] = jid;
-                if (!string.IsNullOrWhiteSpace(participant))
-                {
-                    node.attrs["recipient"] = participant;
-                }
-            }
-
-            if (!string.IsNullOrWhiteSpace(type))
-            {
-                node.attrs["type"] = type;
-            }
-            var remaining = messageIds.Skip(1).ToArray();
-            if (remaining.Length > 0)
-            {
-                node.content = new BinaryNode("list")
-                {
-                    content = remaining.Select(x => new BinaryNode("item")
-                    {
-                        attrs = new Dictionary<string, string>()
-                        {
-                            { "id", x }
-                        }
-                    })
-                };
-            }
-            Logger.Info(new { node.attrs, messageIds }, "sending receipt for messages");
-            await SendNodeAsync(node).ConfigureAwait(false);
-        }
+        private Task SendReceiptAsync(string jid, string? participant, string type, params string[] messageIds)
+            => SendReceipt(jid, participant, messageIds, type);
 
         /// <summary>
         /// Baileys <c>sendRetryRequest</c>: asks the sender to re-send a message we could not decrypt. Bounded by the retry counter of

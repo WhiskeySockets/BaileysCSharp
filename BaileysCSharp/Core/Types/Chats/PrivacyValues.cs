@@ -25,4 +25,26 @@ namespace BaileysCSharp.Core.Types.Chats
         All,
         None
     }
+
+    /// <summary>Baileys <c>WAPrivacyGroupAddValue</c>.</summary>
+    public enum WAPrivacyGroupAddValue
+    {
+        All,
+        Contacts,
+        Contact_Blacklist
+    }
+
+    /// <summary>Baileys <c>WAPrivacyCallValue</c>.</summary>
+    public enum WAPrivacyCallValue
+    {
+        All,
+        Known
+    }
+
+    /// <summary>Baileys <c>WAPrivacyMessagesValue</c>.</summary>
+    public enum WAPrivacyMessagesValue
+    {
+        All,
+        Contacts
+    }
 }

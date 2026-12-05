@@ -72,6 +72,7 @@ namespace BaileysCSharp.Core.Socket
                 if (e.Connection == WAConnectionState.Close)
                 {
                     blockedCollections.Clear();
+                    privacySettings = null;
                     syncState.HandleConnectionUpdate(e);
                     return;
                 }
@@ -445,8 +446,13 @@ namespace BaileysCSharp.Core.Socket
             });
         }
 
+        /// <summary>Baileys <c>privacyQuery</c>: <c>&lt;iq xmlns="privacy" type="set"&gt;&lt;privacy&gt;&lt;category name value/&gt;&lt;/privacy&gt;&lt;/iq&gt;</c>.</summary>
         public async Task PrivacyQuery(string name, string value)
         {
+            var category = new BinaryNode("category");
+            category.attrs["name"] = name;
+            category.attrs["value"] = value.ToLowerInvariant();
+
             var node = new BinaryNode()
             {
                 tag = "iq",
@@ -458,14 +464,20 @@ namespace BaileysCSharp.Core.Socket
                 },
                 content = new BinaryNode[]
                 {
-                    new BinaryNode()
-                    {
-                        tag = "category",
-                        attrs =  { { name,value.ToLower() } }
-                    }
+                    new BinaryNode("privacy", category)
                 }
             };
-            var result = await Query(node);
+            await Query(node);
+        }
+
+        public async Task UpdateMessagesPrivacy(WAPrivacyMessagesValue value)
+        {
+            await PrivacyQuery("messages", value.ToString());
+        }
+
+        public async Task UpdateCallPrivacy(WAPrivacyCallValue value)
+        {
+            await PrivacyQuery("calladd", value.ToString());
         }
 
         public async Task UpdateLastSeenPrivacy(WAPrivacyValue value)
@@ -493,7 +505,7 @@ namespace BaileysCSharp.Core.Socket
             await PrivacyQuery("readreceipts", value.ToString());
         }
 
-        public async Task UpdateGroupsAddPrivacy(WAPrivacyValue value)
+        public async Task UpdateGroupsAddPrivacy(WAPrivacyGroupAddValue value)
         {
             await PrivacyQuery("groupadd", value.ToString());
         }
@@ -905,10 +917,13 @@ namespace BaileysCSharp.Core.Socket
         //    }
         //}
 
-        Dictionary<string, string> privacySettings;
-        private async Task FetchPrivacySettings()
+        /// <summary>Cached privacy categories (Baileys <c>privacySettings</c>); dropped when the connection closes.</summary>
+        internal Dictionary<string, string>? privacySettings;
+
+        /// <summary>Baileys <c>fetchPrivacySettings</c>: the privacy categories (name to value), fetched once per connection unless <paramref name="force"/>.</summary>
+        public async Task<Dictionary<string, string>> FetchPrivacySettings(bool force = false)
         {
-            if (privacySettings == null)
+            if (privacySettings == null || force)
             {
                 var fetchPrivacySettings = new BinaryNode()
                 {
@@ -932,9 +947,11 @@ namespace BaileysCSharp.Core.Socket
                 };
                 var result = await Query(fetchPrivacySettings);
                 var privacyNode = (result.content as BinaryNode[])?.FirstOrDefault();
-                if (privacyNode != null)
-                    privacySettings = ReduceBinaryNodeToDictionary(privacyNode, "category");
+                if (privacyNode == null) return new Dictionary<string, string>();
+                privacySettings = ReduceBinaryNodeToDictionary(privacyNode, "category");
             }
+
+            return privacySettings;
         }
 
         internal ServerProps ServerProps { get; } = new ServerProps();

@@ -153,13 +153,45 @@ namespace BaileysCSharp.Core.Signal
             }, jid);
         }
 
-        public Task<byte[]> DecryptMessageAsync(string user, string type, byte[] ciphertext)
+        /// <summary>Baileys <c>extractIdentityFromPkmsg</c>: the 33-byte identity key of a version 3 PreKeyWhisperMessage, null when absent or unparsable.</summary>
+        internal static byte[]? ExtractIdentityFromPkmsg(byte[]? ciphertext)
+        {
+            try
+            {
+                if (ciphertext == null || ciphertext.Length < 2) return null;
+                if ((ciphertext[0] & 0xf) != 3) return null;
+                var proto = Textsecure.PreKeyWhisperMessage.Parser.ParseFrom(ciphertext.AsSpan(1).ToArray());
+                return proto.IdentityKey.Length == 33 ? proto.IdentityKey.ToByteArray() : null;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        public async Task<byte[]> DecryptMessageAsync(string user, string type, byte[] ciphertext)
         {
             var addr = new ProtocolAddress(user);
             var session = new SessionCipher(Storage, addr);
-            return Keys.TransactionAsync(() => type == "pkmsg"
+
+            // Baileys: save the sender's identity key before decrypting (outside the transaction) to detect identity changes
+            if (type == "pkmsg")
+            {
+                var identityKey = ExtractIdentityFromPkmsg(ciphertext);
+                if (identityKey != null)
+                {
+                    var addrStr = addr.ToString();
+                    var changed = await Storage.SaveIdentityAsync(addrStr, identityKey).ConfigureAwait(false);
+                    if (changed)
+                    {
+                        _logger.Info(new { jid = user, addr = addrStr }, "identity key changed or new contact, session will be re-established");
+                    }
+                }
+            }
+
+            return await Keys.TransactionAsync(() => type == "pkmsg"
                 ? session.DecryptPreKeyWhisperMessageAsync(ciphertext)
-                : session.DecryptWhisperMessageAsync(ciphertext), user);
+                : session.DecryptWhisperMessageAsync(ciphertext), user).ConfigureAwait(false);
         }
 
         public Task ProcessSenderKeyDistributionMessageAsync(string author, Message.Types.SenderKeyDistributionMessage senderKeyDistributionMessage)

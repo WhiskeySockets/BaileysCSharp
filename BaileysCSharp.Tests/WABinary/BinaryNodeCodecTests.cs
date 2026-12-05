@@ -436,16 +436,16 @@ namespace BaileysCSharp.Tests.WABinary
             Assert.That(Convert.ToBase64String(Encode(iq)), Is.EqualTo("APgKGRH6AAMEKRZ5CP+HRoWLhFGhD/gB+Ax5/ANzaWT/BkaFi4RRqWptYZuPLX0T+AL4Am34AfgDD1RF+AJx+AL4Aw4M+v+GJ2ZSRQZ/A/gDDgz6/4YneXeYF58D"));
         }
 
-        // ------------------------------------------------------------------ known gaps vs Baileys
+        // ------------------------------------------------------------------ string content and null attributes
 
-        [Test, Ignore("Known bug: BufferReader has no default case in the content switch, so string content (written by BufferWriter via WriteString) is dropped on decode. Baileys decodes it with readString(tag).")]
+        [Test]
         public void StringContent_RoundTrips()
         {
             var decoded = RoundTrip(Node("iq", content: "hello"));
             Assert.That(decoded.content, Is.EqualTo("hello"));
         }
 
-        [Test, Ignore("Known bug: BufferWriter counts attributes with null values in the list size but writes neither key nor value, producing a malformed node. Baileys filters undefined/null attrs first.")]
+        [Test]
         public void NullAttributeValue_IsSkippedCleanly()
         {
             var node = Node("iq", new() { ["type"] = "get" });
