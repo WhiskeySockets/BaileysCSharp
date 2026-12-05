@@ -610,7 +610,8 @@ namespace BaileysCSharp.Tests.Socket
             Assert.That(typeof(MessagesSendSocket).BaseType, Is.EqualTo(typeof(NewsletterSocket)));
             Assert.That(typeof(MessagesReceiveSocket).BaseType, Is.EqualTo(typeof(MessagesSendSocket)));
             Assert.That(typeof(BusinessSocket).BaseType, Is.EqualTo(typeof(MessagesReceiveSocket)));
-            Assert.That(typeof(WASocket).BaseType, Is.EqualTo(typeof(BusinessSocket)));
+            Assert.That(typeof(CommunitiesSocket).BaseType, Is.EqualTo(typeof(BusinessSocket)));
+            Assert.That(typeof(WASocket).BaseType, Is.EqualTo(typeof(CommunitiesSocket)));
             Assert.That(typeof(WASocket).GetMethod("NewsletterFollow"), Is.Not.Null, "the newsletter API stays reachable from WASocket");
             Assert.That(typeof(WASocket).GetMethod("SendNewsletterMessage"), Is.Not.Null);
         }

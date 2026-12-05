@@ -164,6 +164,7 @@ namespace BaileysCSharp.Core.Utils
             { "Sticker","/mms/sticker" },
             { "thumbnail-link","/mms/sticker" },
             { "product-catalog-image","/product/image" },
+            { "biz-cover-photo","/pps/biz-cover-photo" },
             { "md-app-state","" },
             { "md-msg-hist","/mms/md-app-state" }
         };
@@ -246,6 +247,9 @@ namespace BaileysCSharp.Core.Utils
             return urls.FirstOrDefault();
         }
 
+
+        /// <summary>Baileys <c>getUrlFromDirectPath</c>.</summary>
+        public static string GetUrlFromDirectPath(string directPath, string host = DEF_HOST) => $"https://{host}{directPath}";
 
         public static string EncodeBase64EncodedStringForUpload(string b64)
         {

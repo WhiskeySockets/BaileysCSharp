@@ -17,5 +17,19 @@ namespace BaileysCSharp.Core.Types.Media
 
         [JsonPropertyName("direct_path")]
         public string DirectPath { get; set; }
+
+        /// <summary>Baileys <c>meta_hmac</c> (set for <c>biz-cover-photo</c> uploads).</summary>
+        [JsonPropertyName("meta_hmac")]
+        public string? MetaHmac { get; set; }
+
+        /// <summary>Baileys <c>fbid</c> (set for <c>biz-cover-photo</c> uploads).</summary>
+        [JsonPropertyName("fbid")]
+        [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+        public long? Fbid { get; set; }
+
+        /// <summary>Baileys <c>ts</c> (set for <c>biz-cover-photo</c> uploads).</summary>
+        [JsonPropertyName("ts")]
+        [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
+        public long? Ts { get; set; }
     }
 }

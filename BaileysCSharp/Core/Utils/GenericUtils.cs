@@ -35,6 +35,26 @@ namespace BaileysCSharp.Core.Utils
             return "BAE5" + BitConverter.ToString(bytes).Replace("-", "").ToUpper();
         }
 
+        /// <summary>Baileys <c>generateMessageIDV2</c> (whatsmeow style): <c>3EB0</c> + the first 18 hex chars of sha256(timestamp, user id, random).</summary>
+        public static string GenerateMessageIDV2(string? userId = null)
+        {
+            var data = new byte[8 + 20 + 16];
+            System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(data, (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+            if (userId != null)
+            {
+                var user = JidUtils.JidDecode(userId)?.User;
+                if (!string.IsNullOrEmpty(user))
+                {
+                    var userBytes = Encoding.UTF8.GetBytes(user + "@c.us");
+                    Array.Copy(userBytes, 0, data, 8, Math.Min(userBytes.Length, 20));
+                }
+            }
+
+            RandomNumberGenerator.Fill(data.AsSpan(28, 16));
+            return "3EB0" + Convert.ToHexString(SHA256.HashData(data))[..18];
+        }
+
 
         public static byte[]? GetBinaryNodeChildBuffer(BinaryNode node, string tag)
         {

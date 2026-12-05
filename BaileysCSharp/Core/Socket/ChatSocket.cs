@@ -700,8 +700,29 @@ namespace BaileysCSharp.Core.Socket
             await Query(node).ConfigureAwait(false);
         }
 
-        //TODO getBusinessProfile
-        //TODO getBusinessProfile
+        /// <summary>Baileys <c>getBusinessProfile</c> node (<c>w:biz</c>, <c>v=244</c>).</summary>
+        internal static BinaryNode BuildGetBusinessProfileNode(string jid) => new()
+        {
+            tag = "iq",
+            attrs = { ["to"] = "s.whatsapp.net", ["xmlns"] = "w:biz", ["type"] = "get" },
+            content = new[]
+            {
+                new BinaryNode
+                {
+                    tag = "business_profile",
+                    attrs = { ["v"] = "244" },
+                    content = new[] { new BinaryNode { tag = "profile", attrs = { ["jid"] = jid } } },
+                },
+            },
+        };
+
+        /// <summary>Baileys <c>getBusinessProfile</c>: the business profile of <paramref name="jid"/>, or null when the response has no profile.</summary>
+        public async Task<Types.Business.WABusinessProfile?> GetBusinessProfile(string jid)
+        {
+            var results = await Query(BuildGetBusinessProfileNode(jid)).ConfigureAwait(false);
+            return BusinessUtils.ParseBusinessProfile(results);
+        }
+
         //profilePictureUrl 
 
         public async Task<string> ProfilePictureUrl(string jid, ProfilePictureUrlType type = ProfilePictureUrlType.Preview)

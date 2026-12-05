@@ -364,7 +364,7 @@ namespace BaileysCSharp.Core.Socket
         }
 
 
-        private async Task<MediaUploadResult> WaUploadToServer(MemoryStream stream, MediaUploadOptions options)
+        protected async Task<MediaUploadResult> WaUploadToServer(MemoryStream stream, MediaUploadOptions options)
         {
             return await MediaMessageUtil.GetWAUploadToServer(SocketConfig, stream, options, RefreshMediaConn);
         }

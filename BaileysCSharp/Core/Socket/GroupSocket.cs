@@ -1,4 +1,5 @@
 ﻿using System.Diagnostics.CodeAnalysis;
+using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Types.Groups;
@@ -34,9 +35,44 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
-        private async Task GroupFetchAllParticipating()
+        /// <summary>Baileys <c>groupFetchAllParticipating</c> request.</summary>
+        internal static BinaryNode BuildGroupFetchAllParticipatingNode() => new()
         {
-            ///TODO:
+            tag = "iq",
+            attrs = { ["to"] = "@g.us", ["xmlns"] = "w:g2", ["type"] = "get" },
+            content = new[]
+            {
+                new BinaryNode
+                {
+                    tag = "participating",
+                    content = new[] { new BinaryNode { tag = "participants" }, new BinaryNode { tag = "description" } },
+                },
+            },
+        };
+
+        /// <summary>Baileys <c>groupFetchAllParticipating</c> parsing: every <c>group</c> of the <c>groups</c> child, keyed by id.</summary>
+        internal static Dictionary<string, GroupMetadataModel> ParseAllParticipatingGroups(BinaryNode result)
+        {
+            var data = new Dictionary<string, GroupMetadataModel>();
+            var groupsChild = GetBinaryNodeChild(result, "groups");
+            if (groupsChild != null)
+            {
+                foreach (var groupNode in GetBinaryNodeChildren(groupsChild, "group"))
+                {
+                    var meta = GroupUtils.ExtractGroupMetadata(new BinaryNode { tag = "result", content = new[] { groupNode } });
+                    data[meta.ID] = meta;
+                }
+            }
+            return data;
+        }
+
+        /// <summary>Baileys <c>groupFetchAllParticipating</c>: emits <c>groups.update</c> with all groups and returns them keyed by id.</summary>
+        public async Task<Dictionary<string, GroupMetadataModel>> GroupFetchAllParticipating()
+        {
+            var result = await Query(BuildGroupFetchAllParticipatingNode());
+            var data = ParseAllParticipatingGroups(result);
+            EV.Emit(BaileysEvents.GroupsUpdate, (IReadOnlyList<GroupMetadataModel>)data.Values.ToList());
+            return data;
         }
 
 
@@ -197,41 +233,7 @@ namespace BaileysCSharp.Core.Socket
         public async Task GroupUpdateDescription(string jid, string description)
         {
             var metadata = await GroupMetaData(jid);
-            var prev = metadata?.Desc ?? "";
-
-            Dictionary<string, string> attrs = new Dictionary<string, string>();
-
-            if (string.IsNullOrWhiteSpace(description))
-            {
-                attrs["delete"] = "true";
-            }
-            else
-            {
-                attrs["id"] = GenerateMessageID();
-            }
-            if (!string.IsNullOrWhiteSpace(prev))
-            {
-                attrs["prev"] = prev;
-            }
-
-
-            var node = new BinaryNode()
-            {
-                tag = "description",
-                attrs = attrs,
-            };
-
-
-            if (!string.IsNullOrWhiteSpace(description))
-            {
-                node.content = new BinaryNode[] {
-                    new BinaryNode()
-                    {
-                        tag = "body",
-                        content = Encoding.UTF8.GetBytes(description)
-                    }
-                };
-            }
+            var node = BuildGroupUpdateDescriptionNode(description, metadata?.DescID, GenerateMessageID());
 
             var result = await GroupQuery(jid, "set", [node]);
         }
@@ -293,11 +295,26 @@ namespace BaileysCSharp.Core.Socket
         //groupMemberAddMode
         public async Task GroupMemberAddMode(string jid, MemberAddMode mode)
         {
-            await GroupQuery(jid, "set", [new BinaryNode()
-            {
-                tag = "member_add_mode",
-                content = Encoding.UTF8.GetBytes(mode.ToString())
-            }]);
+            await GroupQuery(jid, "set", [BuildGroupMemberAddModeNode(mode)]);
+        }
+
+        /// <summary>Baileys <c>groupMemberAddMode</c> child: the wire value is <c>admin_add</c> or <c>all_member_add</c>.</summary>
+        internal static BinaryNode BuildGroupMemberAddModeNode(MemberAddMode mode) => new()
+        {
+            tag = "member_add_mode",
+            content = Encoding.UTF8.GetBytes(mode == MemberAddMode.Admin_Add ? "admin_add" : "all_member_add")
+        };
+
+        /// <summary>Baileys <c>groupUpdateDescription</c> child: <c>prev</c> is the metadata description id.</summary>
+        internal static BinaryNode BuildGroupUpdateDescriptionNode(string description, string? prev, string newId)
+        {
+            var attrs = new Dictionary<string, string>();
+            if (string.IsNullOrWhiteSpace(description)) attrs["delete"] = "true"; else attrs["id"] = newId;
+            if (!string.IsNullOrWhiteSpace(prev)) attrs["prev"] = prev;
+            var node = new BinaryNode { tag = "description", attrs = attrs };
+            if (!string.IsNullOrWhiteSpace(description))
+                node.content = new[] { new BinaryNode { tag = "body", content = Encoding.UTF8.GetBytes(description) } };
+            return node;
         }
 
         //groupJoinApprovalMode
