@@ -16,6 +16,15 @@ using BaileysCSharp.Core.Types.Groups;
 
 namespace BaileysCSharp.Core.Types
 {
+    /// <summary>Root of the Noise certificate chain (Baileys <c>NoiseCertificateRoot</c>).</summary>
+    public sealed class NoiseCertificateRoot
+    {
+        /// <summary>32-byte Curve25519 public key that signs the intermediate certificate.</summary>
+        public required byte[] PublicKey { get; init; }
+        /// <summary>Serial of the root, which the intermediate names as its issuer. Defaults to 0.</summary>
+        public uint Serial { get; init; }
+    }
+
     public class SocketConfig
     {
         public uint[] Version { get; set; }
@@ -24,7 +33,7 @@ namespace BaileysCSharp.Core.Types
         public SocketConfig()
         {
             Browser = Browsers.Ubuntu("Chrome");
-            Version = [2,3000,1056491763];// [2, 3000, 1016692204];
+            Version = [2,3000,1057620564];// [2, 3000, 1016692204];
             Logger = new DefaultLogger { Level = LogLevel.Trace };
             AppStateMacVerification = new AppStateMacVerification();
             ConnectTimeoutMs = 20000;
@@ -82,6 +91,11 @@ namespace BaileysCSharp.Core.Types
         public int LinkPreviewFetchTimeoutMs { get; set; } = 3000;
         /// <summary>Logger of the socket. Any <see cref="ILogger"/>: <see cref="DefaultLogger"/> (default) or an adapter such as <see cref="MicrosoftLoggerAdapter"/> (see <c>UseMicrosoftLogging</c>).</summary>
         public ILogger Logger { get; set; }
+        /// <summary>
+        /// Root key the server's Noise certificate chain must lead back to (Baileys <c>noiseCertificateRoot</c>). Null (default) trusts only
+        /// WhatsApp's own root. Set it only for a mock or test server.
+        /// </summary>
+        public NoiseCertificateRoot? NoiseCertificateRoot { get; set; }
         public bool Mobile => false;//For Now only multi device api
         /// <summary>Creds and key store. The socket wraps the key store itself (cache + transactions, like Baileys); it stays owned by the caller.</summary>
         public AuthenticationState Auth { get; set; }

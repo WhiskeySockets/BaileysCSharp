@@ -24,7 +24,7 @@ namespace BaileysCSharp.Tests.Utils
             public PreKeyUploader Uploader { get; }
             private int tag;
 
-            public Fixture()
+            public Fixture(Func<bool>? isOpen = null)
             {
                 Keys = new TransactionalSignalKeyStore(new InMemorySignalKeyStore(), Quiet);
                 Handler = (_, _) => Task.FromResult(new BinaryNode("iq"));
@@ -32,7 +32,7 @@ namespace BaileysCSharp.Tests.Utils
                 {
                     Queries.Enqueue(node);
                     return await Handler(node, ct).ConfigureAwait(false);
-                }, () => Interlocked.Increment(ref CredsUpdates), () => "t" + Interlocked.Increment(ref tag), Time, Quiet);
+                }, () => Interlocked.Increment(ref CredsUpdates), () => "t" + Interlocked.Increment(ref tag), Time, Quiet, isOpen);
             }
 
             public IEnumerable<BinaryNode> Uploads => Queries.Where(IsUpload);
@@ -86,13 +86,14 @@ namespace BaileysCSharp.Tests.Utils
 
             Assert.That(f.Creds.NextPreKeyId, Is.EqualTo(6));
             Assert.That(f.Creds.FirstUnuploadedPreKeyId, Is.EqualTo(6));
-            Assert.That(f.CredsUpdates, Is.EqualTo(1));
+            // one update for the allocation (before the upload) and one for the commit (after the server confirmed)
+            Assert.That(f.CredsUpdates, Is.EqualTo(2));
             for (var i = 1; i <= 5; i++)
                 Assert.That(await f.Keys.GetOneAsync(SignalKeyTypes.PreKey, i.ToString()), Is.Not.Null);
         }
 
         [Test]
-        public async Task FailedUpload_IsRetriedWithBackoff_AndUsesFreshIds()
+        public async Task FailedUpload_IsRetriedWithBackoff_AndReusesTheSameNode()
         {
             var f = new Fixture();
             var calls = 0;
@@ -106,7 +107,91 @@ namespace BaileysCSharp.Tests.Utils
             await task.WaitAsync(Timeout);
 
             Assert.That(f.Queries.Count, Is.EqualTo(3));
-            Assert.That(f.Creds.NextPreKeyId, Is.EqualTo(1 + 5 * 3));
+            // the keys were generated once: every attempt uploaded the same node, the id range advanced only once
+            Assert.That(f.Queries.Distinct().Count(), Is.EqualTo(1));
+            Assert.That(f.Creds.NextPreKeyId, Is.EqualTo(6));
+            Assert.That(f.Creds.FirstUnuploadedPreKeyId, Is.EqualTo(6));
+        }
+
+        [Test]
+        public async Task FirstUnuploadedPreKeyId_IsOnlyCommittedAfterTheServerConfirmed()
+        {
+            var f = new Fixture();
+            var gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            f.Handler = async (_, _) => { await gate.Task; return new BinaryNode("iq"); };
+
+            var task = f.Uploader.UploadPreKeysAsync(5);
+            Assert.That(SpinWait.SpinUntil(() => f.Queries.Count == 1, Timeout), Is.True);
+            Assert.That(f.Creds.NextPreKeyId, Is.EqualTo(6), "the allocation is visible at once");
+            Assert.That(f.Creds.FirstUnuploadedPreKeyId, Is.EqualTo(1), "but the keys are not marked as uploaded yet");
+
+            gate.SetResult();
+            await task.WaitAsync(Timeout);
+            Assert.That(f.Creds.FirstUnuploadedPreKeyId, Is.EqualTo(6));
+        }
+
+        [Test]
+        public async Task PermanentFailure_LeavesTheKeysUnuploaded_AndTheNextUploadReusesThem()
+        {
+            var f = new Fixture();
+            f.Handler = (_, _) => throw new Boom("nope", new BoomData(500));
+
+            var task = f.Uploader.UploadPreKeysAsync(5);
+            await f.Drive(task);
+            Assert.ThrowsAsync<Boom>(async () => await task.WaitAsync(Timeout));
+            Assert.That(f.Creds.NextPreKeyId, Is.EqualTo(6));
+            Assert.That(f.Creds.FirstUnuploadedPreKeyId, Is.EqualTo(1));
+            var firstKeys = f.Queries.First();
+
+            // the next attempt uploads the same generated keys instead of generating new ones
+            f.Handler = (_, _) => Task.FromResult(new BinaryNode("iq"));
+            await f.Uploader.UploadPreKeysAsync(5).WaitAsync(Timeout);
+            Assert.That(f.Creds.NextPreKeyId, Is.EqualTo(6));
+            Assert.That(f.Creds.FirstUnuploadedPreKeyId, Is.EqualTo(6));
+            Assert.That(Fixture.KeyCount(f.Uploads.Last()), Is.EqualTo(5));
+            var ids = (BinaryNode n) => ((BinaryNode[])((BinaryNode[])n.content!).Single(x => x.tag == "list").content!).Select(k => Convert.ToHexString((byte[])((BinaryNode[])k.content!)[0].content!)).ToArray();
+            Assert.That(ids(f.Uploads.Last()), Is.EqualTo(ids(firstKeys)));
+        }
+
+        [Test]
+        public async Task Upload_ReusesGeneratedButUnuploadedKeys_AndGeneratesOnlyTheShortfall()
+        {
+            var f = new Fixture();
+            f.Handler = (_, _) => throw new Boom("nope", new BoomData(500));
+            var failed = f.Uploader.UploadPreKeysAsync(5);
+            await f.Drive(failed);
+            Assert.ThrowsAsync<Boom>(async () => await failed.WaitAsync(Timeout));
+            Assert.That(f.Creds.NextPreKeyId, Is.EqualTo(6));
+
+            f.Handler = (_, _) => Task.FromResult(new BinaryNode("iq"));
+            await f.Uploader.UploadPreKeysAsync(8).WaitAsync(Timeout);
+
+            // 5 were already generated, only 3 are new
+            Assert.That(Fixture.KeyCount(f.Uploads.Last()), Is.EqualTo(8));
+            Assert.That(f.Creds.NextPreKeyId, Is.EqualTo(9));
+            Assert.That(f.Creds.FirstUnuploadedPreKeyId, Is.EqualTo(9));
+        }
+
+        [Test]
+        public async Task Upload_OnAClosedSocket_BailsOutBeforeTheNetworkCall()
+        {
+            var f = new Fixture(isOpen: () => false);
+
+            var task = f.Uploader.UploadPreKeysAsync(5);
+            var ex = Assert.ThrowsAsync<Boom>(async () => await task.WaitAsync(Timeout));
+
+            Assert.That(ex!.Data.StatusCode, Is.EqualTo(428));
+            Assert.That(f.Queries, Is.Empty);
+            // the generated keys stay available for the next connection
+            Assert.That(f.Creds.FirstUnuploadedPreKeyId, Is.EqualTo(1));
+        }
+
+        [Test]
+        public async Task Upload_DefaultCountIsTheWaWebBatch()
+        {
+            var f = new Fixture();
+            await f.Uploader.UploadPreKeysAsync().WaitAsync(Timeout);
+            Assert.That(Fixture.KeyCount(f.Uploads.Single()), Is.EqualTo(Core.WABinary.Constants.INITIAL_PREKEY_COUNT));
         }
 
         [Test]
@@ -161,14 +246,26 @@ namespace BaileysCSharp.Tests.Utils
         }
 
         [Test]
-        public async Task IfRequired_ServerLow_UploadsMinCount()
+        public async Task IfRequired_ServerLow_UploadsTheFullBatch()
         {
             var f = new Fixture();
             f.Handler = (n, _) => Task.FromResult(n.content is BinaryNode[] c && c[0].tag == "count" ? Fixture.CountResponse(3) : new BinaryNode("iq"));
 
             await f.Uploader.UploadPreKeysToServerIfRequiredAsync().WaitAsync(Timeout);
 
-            Assert.That(Fixture.KeyCount(f.Uploads.Single()), Is.EqualTo(Core.WABinary.Constants.MIN_PREKEY_COUNT));
+            Assert.That(Fixture.KeyCount(f.Uploads.Single()), Is.EqualTo(Core.WABinary.Constants.INITIAL_PREKEY_COUNT));
+        }
+
+        [TestCase(5, true)]
+        [TestCase(6, false)]
+        public async Task IfRequired_TriggersWhenTheServerCountIsAtOrBelowTheMinimum(int serverCount, bool uploads)
+        {
+            var f = new Fixture();
+            f.Handler = (n, _) => Task.FromResult(Fixture.CountResponse(serverCount));
+
+            await f.Uploader.UploadPreKeysToServerIfRequiredAsync().WaitAsync(Timeout);
+
+            Assert.That(f.Uploads.Count(), Is.EqualTo(uploads ? 1 : 0));
         }
 
         [Test]
@@ -235,6 +332,7 @@ namespace BaileysCSharp.Tests.Utils
             await Task.CompletedTask;
 
             Assert.That(f.Uploads.Count(), Is.EqualTo(1));
+            Assert.That(Fixture.KeyCount(f.Uploads.Single()), Is.EqualTo(Core.WABinary.Constants.INITIAL_PREKEY_COUNT));
         }
 
         [Test]

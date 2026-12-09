@@ -1,4 +1,6 @@
+using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Logging;
+using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.WABinary;
 using BaileysCSharp.Core.Signal.LibSignal;
 using Google.Protobuf;
@@ -18,8 +20,12 @@ namespace BaileysCSharp.Core.Utils
 
         public event EventHandler<BinaryNode> OnFrame;
 
-        public NoiseHandler(KeyPair ephemeralKeyPair, ILogger logger, byte[]? routingInfo = null)
+        private readonly NoiseCertificateRoot? certificateRoot;
+
+        /// <param name="certificateRoot">Root the server's certificate chain must lead back to; null trusts only WhatsApp's own root (Baileys <c>noiseCertificateRoot</c>).</param>
+        public NoiseHandler(KeyPair ephemeralKeyPair, ILogger logger, byte[]? routingInfo = null, NoiseCertificateRoot? certificateRoot = null)
         {
+            this.certificateRoot = certificateRoot;
             introHeader = BuildIntroHeader(routingInfo);
             EphemeralKeyPair = ephemeralKeyPair;
             Logger = logger;
@@ -179,24 +185,109 @@ namespace BaileysCSharp.Core.Utils
 
             var certDecoded = Decrypt(result.ServerHello.Payload);
 
-            if (IsMobile)
-            {
-
-            }
-            else
-            {
-                var certIntermediate = CertChain.Parser.ParseFrom(certDecoded);
-                var issuerSerial = CertChain.Types.NoiseCertificate.Types.Details.Parser.ParseFrom(certIntermediate.Intermediate.Details);
-                if (issuerSerial.IssuerSerial != Constants.WA_CERT_DETAILS_SERIAL)
-                {
-                    throw new Exception("certification match failed");
-                }
-            }
+            VerifyNoiseCertificateChain(certDecoded, decStaticContent, certificateRoot);
 
             var keyEnc = Encrypt(noiseKey.Public);
             MixIntoKey(CryptoUtils.SharedKey(noiseKey.Private.ToByteString(), result.ServerHello.Ephemeral));
 
             return keyEnc;
+        }
+
+        private static Boom InvalidCertificate(string message) => new(message, new BoomData(400));
+
+        private sealed record CertificateDetails(uint Serial, uint IssuerSerial, byte[] Key, byte[] Details, byte[] Signature);
+
+        private static CertificateDetails ParseNoiseCertificate(CertChain.Types.NoiseCertificate? cert, string name)
+        {
+            if (cert == null || cert.Details.IsEmpty || cert.Signature.IsEmpty)
+            {
+                throw InvalidCertificate($"invalid noise {name} certificate");
+            }
+
+            CertChain.Types.NoiseCertificate.Types.Details details;
+            try
+            {
+                details = CertChain.Types.NoiseCertificate.Types.Details.Parser.ParseFrom(cert.Details);
+            }
+            catch (InvalidProtocolBufferException)
+            {
+                throw InvalidCertificate($"invalid noise {name} certificate");
+            }
+
+            if (!details.HasSerial)
+            {
+                throw InvalidCertificate($"noise {name} certificate is missing its serial");
+            }
+            if (!details.HasIssuerSerial)
+            {
+                throw InvalidCertificate($"noise {name} certificate is missing its issuer serial");
+            }
+            if (details.Key.IsEmpty)
+            {
+                throw InvalidCertificate($"noise {name} certificate is missing its key");
+            }
+
+            return new CertificateDetails(details.Serial, details.IssuerSerial, details.Key.ToByteArray(), cert.Details.ToByteArray(), cert.Signature.ToByteArray());
+        }
+
+        private static bool VerifyCertificateSignature(byte[] publicKey, byte[] message, byte[] signature)
+        {
+            try
+            {
+                return Signal.LibSignal.Curve.VerifySignature(publicKey, message, signature);
+            }
+            catch (Exception)
+            {
+                // malformed key or signature: not valid (Baileys Curve.verify)
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// Verifies the certificate chain the server sends in its Noise hello, the way WhatsApp Web does (WAVerifyChainCertificateWA6):
+        /// the intermediate is issued (issuer serial) and signed by the pinned root, the leaf is issued and signed by the intermediate, and the
+        /// leaf key is the server static key of this handshake. Throws a <see cref="Boom"/> with status 400 when a check fails.
+        /// </summary>
+        /// <param name="root">Null: WhatsApp's own root (<see cref="Constants.WA_CERT_DETAILS_PUBLIC_KEY"/>, serial 0).</param>
+        internal static void VerifyNoiseCertificateChain(byte[] certChain, byte[] serverStaticKey, NoiseCertificateRoot? root = null)
+        {
+            var rootKey = root?.PublicKey ?? Constants.WA_CERT_DETAILS_PUBLIC_KEY;
+            var rootSerial = root?.Serial ?? (uint)Constants.WA_CERT_DETAILS_SERIAL;
+
+            CertChain decoded;
+            try
+            {
+                decoded = CertChain.Parser.ParseFrom(certChain);
+            }
+            catch (InvalidProtocolBufferException)
+            {
+                throw InvalidCertificate("invalid noise certificate chain");
+            }
+
+            var intermediate = ParseNoiseCertificate(decoded.Intermediate, "intermediate");
+            if (intermediate.IssuerSerial != rootSerial)
+            {
+                throw InvalidCertificate("noise intermediate certificate was not issued by the root");
+            }
+            if (!VerifyCertificateSignature(rootKey, intermediate.Details, intermediate.Signature))
+            {
+                throw InvalidCertificate("noise intermediate certificate signature invalid");
+            }
+
+            var leaf = ParseNoiseCertificate(decoded.Leaf, "leaf");
+            if (leaf.IssuerSerial != intermediate.Serial)
+            {
+                throw InvalidCertificate("noise leaf certificate was not issued by the intermediate");
+            }
+            if (!VerifyCertificateSignature(intermediate.Key, leaf.Details, leaf.Signature))
+            {
+                throw InvalidCertificate("noise certificate signature invalid");
+            }
+
+            if (!leaf.Key.AsSpan().SequenceEqual(serverStaticKey))
+            {
+                throw InvalidCertificate("noise leaf certificate key does not match the server static key");
+            }
         }
 
         private byte[] GenerateIV(uint writeCounter)

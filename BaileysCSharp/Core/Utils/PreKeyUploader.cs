@@ -11,6 +11,8 @@ namespace BaileysCSharp.Core.Utils
     /// <summary>
     /// Pre-key upload, key-bundle digest and signed pre-key rotation (Baileys <c>socket.ts</c>: <c>uploadPreKeys</c>,
     /// <c>uploadPreKeysToServerIfRequired</c>, <c>digestKeyBundle</c>, <c>rotateSignedPreKey</c>). Transport and event emission are injected.
+    /// Like WA Web every upload is a batch of <see cref="INITIAL_PREKEY_COUNT"/> keys: keys generated earlier but not uploaded yet are reused
+    /// and only the shortfall is generated; <c>FirstUnuploadedPreKeyId</c> is committed only after the server confirmed the upload.
     /// </summary>
     internal sealed class PreKeyUploader
     {
@@ -25,6 +27,7 @@ namespace BaileysCSharp.Core.Utils
         private readonly Func<string> generateTag;
         private readonly TimeProvider time;
         private readonly ILogger logger;
+        private readonly Func<bool> isOpen;
         private readonly object gate = new();
         private Task? inFlight;
 
@@ -35,7 +38,8 @@ namespace BaileysCSharp.Core.Utils
             Action emitCredsUpdate,
             Func<string> generateTag,
             TimeProvider time,
-            ILogger logger)
+            ILogger logger,
+            Func<bool>? isOpen = null)
         {
             this.creds = creds;
             this.keys = keys;
@@ -44,6 +48,7 @@ namespace BaileysCSharp.Core.Utils
             this.generateTag = generateTag;
             this.time = time;
             this.logger = logger;
+            this.isOpen = isOpen ?? (() => true);
         }
 
         public static BinaryNode BuildCountNode(string id) => new("iq")
@@ -81,7 +86,7 @@ namespace BaileysCSharp.Core.Utils
         }
 
         /// <summary>Generates and uploads pre-keys. Concurrent callers await the same in-flight upload (the first caller's count wins).</summary>
-        public Task UploadPreKeysAsync(int count = MIN_PREKEY_COUNT)
+        public Task UploadPreKeysAsync(int count = INITIAL_PREKEY_COUNT)
         {
             lock (gate)
             {
@@ -116,24 +121,36 @@ namespace BaileysCSharp.Core.Utils
 
         private async Task UploadLogicAsync(int count, int retryCount, CancellationToken ct)
         {
+            // generated ONCE (outside the retry loop): a retry uploads the same node, i.e. the same key range
+            ValidateConnectionUtil.PreKeysNode? pending = null;
+
             while (true)
             {
                 logger.Info(new { count, retryCount }, "uploading pre-keys");
 
-                // generate and save pre-keys atomically (prevents id collisions on retry)
-                var node = await keys.TransactionAsync(async () =>
+                // generate and save pre-keys atomically; the allocation half (NextPreKeyId) is committed at once so a parallel generation
+                // never collides on the id range
+                pending ??= await keys.TransactionAsync(async () =>
                 {
-                    var n = await ValidateConnectionUtil.GetNextPreKeysNode(creds, keys, (uint)count).ConfigureAwait(false);
-                    // update credentials immediately to prevent duplicate ids on retry
+                    var n = await ValidateConnectionUtil.GetNextPreKeysNodeSplit(creds, keys, (uint)count).ConfigureAwait(false);
                     emitCredsUpdate();
                     return n;
                 }, creds.Me?.ID ?? "upload-pre-keys", ct).ConfigureAwait(false);
 
+                // nothing to send on a dead socket: the next connect runs the server count check and retries naturally
+                if (!isOpen())
+                {
+                    throw new Boom("socket closed mid-upload, deferring to reconnect", new BoomData(428));
+                }
+
                 // upload outside the transaction: may fail without affecting the local keys
                 try
                 {
-                    await query(node, ct).ConfigureAwait(false);
+                    await query(pending.Node, ct).ConfigureAwait(false);
                     logger.Info(new { count }, "uploaded pre-keys successfully");
+                    // commit half: the server has the keys now
+                    pending.Commit();
+                    emitCredsUpdate();
                     return;
                 }
                 catch (Exception uploadError) when (uploadError is not OperationCanceledException)
@@ -169,13 +186,12 @@ namespace BaileysCSharp.Core.Utils
             try
             {
                 var preKeyCount = await GetAvailablePreKeysOnServerAsync().ConfigureAwait(false);
-                var count = preKeyCount == 0 ? INITIAL_PREKEY_COUNT : MIN_PREKEY_COUNT;
                 var (currentPreKeyExists, currentPreKeyId) = await VerifyCurrentPreKeyExistsAsync().ConfigureAwait(false);
 
                 logger.Info($"{preKeyCount} pre-keys found on server");
                 logger.Info($"Current prekey ID: {currentPreKeyId}, exists in storage: {currentPreKeyExists}");
 
-                var lowServerCount = preKeyCount <= count;
+                var lowServerCount = preKeyCount <= MIN_PREKEY_COUNT;
                 var missingCurrentPreKey = !currentPreKeyExists && currentPreKeyId > 0;
 
                 if (lowServerCount || missingCurrentPreKey)
@@ -184,7 +200,8 @@ namespace BaileysCSharp.Core.Utils
                     if (lowServerCount) reasons.Add($"server count low ({preKeyCount})");
                     if (missingCurrentPreKey) reasons.Add($"current prekey {currentPreKeyId} missing from storage");
                     logger.Info($"Uploading PreKeys due to: {string.Join(", ", reasons)}");
-                    await UploadPreKeysAsync(count).ConfigureAwait(false);
+                    // same batch as WA Web; un-uploaded keys are reused, only the shortfall is generated
+                    await UploadPreKeysAsync(INITIAL_PREKEY_COUNT).ConfigureAwait(false);
                 }
                 else
                 {
@@ -205,7 +222,7 @@ namespace BaileysCSharp.Core.Utils
             var digestNode = GetBinaryNodeChild(res, "digest");
             if (digestNode == null)
             {
-                await UploadPreKeysAsync().ConfigureAwait(false);
+                await UploadPreKeysAsync(INITIAL_PREKEY_COUNT).ConfigureAwait(false);
                 throw new InvalidOperationException("encrypt/get digest returned no digest node");
             }
         }

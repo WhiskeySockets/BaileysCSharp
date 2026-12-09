@@ -12,12 +12,22 @@ namespace BaileysCSharp.Core.Socket.Client
     {
         private readonly ConcurrentDictionary<string, TaskCompletionSource<BinaryNode>> _pending = new();
         private volatile Exception? _closedReason;
+        private readonly Action<string>? _onDuplicateResponse;
+
+        /// <param name="onDuplicateResponse">Called with the id when a second response arrives for a query that already got its response (the later one is dropped).</param>
+        public PendingQueries(Action<string>? onDuplicateResponse = null)
+        {
+            _onDuplicateResponse = onDuplicateResponse;
+        }
 
         public int Count => _pending.Count;
 
         public static Boom ClosedError() => new("Connection Closed", new BoomData(428));
 
         public static Boom TimeoutError() => new("Timed Out", new BoomData(408));
+
+        /// <summary>A query with the same id is still waiting for its response (Baileys <c>waitForMessage</c>: Boom 409).</summary>
+        public static Boom DuplicateTagError(string id) => new("duplicate in-flight query tag", new BoomData(409, new Dictionary<string, string> { ["msgId"] = id }));
 
         /// <summary>Re-opens the correlator for a new connection (the socket instance can be reconnected).</summary>
         public void Open() => _closedReason = null;
@@ -32,7 +42,7 @@ namespace BaileysCSharp.Core.Socket.Client
             var tcs = new TaskCompletionSource<BinaryNode>(TaskCreationOptions.RunContinuationsAsynchronously);
             if (!_pending.TryAdd(id, tcs))
             {
-                throw new InvalidOperationException($"A query with id '{id}' is already pending");
+                throw DuplicateTagError(id);
             }
 
             try
@@ -52,7 +62,11 @@ namespace BaileysCSharp.Core.Socket.Client
                 }
                 catch (TimeoutException)
                 {
-                    throw TimeoutError();
+                    throw new Boom($"Timed out waiting for response to query {id}", new BoomData(408, new Dictionary<string, string>
+                    {
+                        ["msgId"] = id,
+                        ["timeoutMs"] = ((long)timeout.TotalMilliseconds).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                    }));
                 }
             }
             finally
@@ -61,11 +75,18 @@ namespace BaileysCSharp.Core.Socket.Client
             }
         }
 
-        /// <summary>Completes the query whose id matches the response. Called inline by the reader loop.</summary>
+        /// <summary>
+        /// Completes the query whose id matches the response. Called inline by the reader loop. The entry stays registered until the query
+        /// finishes, so a second response for the same id is recognised, reported through the duplicate callback and dropped.
+        /// </summary>
         public bool TryComplete(BinaryNode response)
         {
             if (response.attrs == null || !response.attrs.TryGetValue("id", out var id)) return false;
-            return _pending.TryRemove(id, out var tcs) && tcs.TrySetResult(response);
+            if (!_pending.TryGetValue(id, out var tcs)) return false;
+            if (tcs.TrySetResult(response)) return true;
+
+            _onDuplicateResponse?.Invoke(id);
+            return false;
         }
 
         /// <summary>Fails every pending query and rejects new ones until <see cref="Open"/>.</summary>

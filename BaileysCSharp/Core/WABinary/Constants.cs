@@ -84,6 +84,8 @@ namespace BaileysCSharp.Core.WABinary
         public const string NoiseMode = "Noise_XX_25519_AESGCM_SHA256\0\0\0\0";
         public static byte[] NOISE_WA_HEADER = new byte[] { 87, 65, 6, 3 };
         public const int WA_CERT_DETAILS_SERIAL = 0;
+        /// <summary>Public key of the WhatsApp root certificate (Baileys <c>WA_CERT_DETAILS.PUBLIC_KEY</c>), issuer <c>WhatsAppLongTerm1</c>.</summary>
+        public static readonly byte[] WA_CERT_DETAILS_PUBLIC_KEY = Convert.FromHexString("142375574d0a587166aae71ebe516437c4a28b73e3695c6ce1f7f9545da8ee6b");
 
         static Constants()
         {

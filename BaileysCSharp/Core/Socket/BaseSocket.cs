@@ -34,7 +34,9 @@ namespace BaileysCSharp.Core.Socket
         private Task keepAliveTask = Task.CompletedTask;
         private Task qrTask = Task.CompletedTask;
         private SocketConnection? connection;
-        private readonly PendingQueries pendingQueries = new();
+        private readonly PendingQueries pendingQueries;
+        private readonly OfflineBatchRequester offlineBatches;
+        private volatile string? currentQrRef;
         private TaskCompletionSource<BinaryNode>? handshakeWaiter;
         private int closedFlag;
         private int connectStarted;
@@ -173,7 +175,9 @@ namespace BaileysCSharp.Core.Socket
             Creds = config.Auth.Creds;
             Logger = config.Logger;
             Keys = new TransactionalSignalKeyStore(new CacheableSignalKeyStore(config.Auth.Keys, config.Logger), config.Logger, config.TransactionOpts);
-            PreKeys = new PreKeyUploader(Creds, Keys, (node, ct) => QueryAsync(node, null, ct), () => EV.Emit(EmitType.Update, Creds), GenerateMessageTag, Time, Logger);
+            pendingQueries = new PendingQueries(id => Logger.Warn(new { msgId = id }, "duplicate response for in-flight query tag (later response dropped)"));
+            offlineBatches = new OfflineBatchRequester(node => SendNodeAsync(node), () => !IsClosed && IsConnected, Time, Logger);
+            PreKeys = new PreKeyUploader(Creds, Keys, (node, ct) => QueryAsync(node, null, ct), () => EV.Emit(EmitType.Update, Creds), GenerateMessageTag, Time, Logger, () => IsConnected && !IsClosed);
 
             InitStores();
             events["CB:xmlstreamend"] = StreamEnd;
@@ -186,6 +190,7 @@ namespace BaileysCSharp.Core.Socket
             events["CB:ib,,edge_routing"] = EdgeRouting;
             events["CB:ib,,offline_preview"] = OfflinePreview;
             events["CB:ib,,offline"] = HandleOfflineSyncDone;
+            events["CB:notification,type:companion_reg_refresh"] = OnCompanionRegRefresh;
         }
 
         private Task<bool> EdgeRouting(BinaryNode node)
@@ -204,13 +209,8 @@ namespace BaileysCSharp.Core.Socket
         private async Task<bool> OfflinePreview(BinaryNode node)
         {
             Logger.Info("offline preview received");
-            await SendNodeAsync(new BinaryNode("ib")
-            {
-                content = new BinaryNode[]
-                {
-                    new BinaryNode("offline_batch") { attrs = new Dictionary<string, string> { { "count", "100" } } }
-                }
-            });
+            // keeps requesting batches until the offline end marker (see OfflineBatchRequester); a failed first request is retried, not thrown
+            await offlineBatches.StartAsync().ConfigureAwait(false);
             return true;
         }
 
@@ -219,6 +219,8 @@ namespace BaileysCSharp.Core.Socket
 
         private async Task<bool> HandleOfflineSyncDone(BinaryNode node)
         {
+            offlineBatches.Stop();
+
             // the offline backlog is processed on its own loop: the buffer must not be flushed before it is worked off
             try
             {
@@ -298,8 +300,18 @@ namespace BaileysCSharp.Core.Socket
                 return true;
             }
 
-            // query responses complete on the reader (continuations run asynchronously), so a slow handler can never starve them
-            pendingQueries.TryComplete(node);
+            // an inline hook that throws must not end the connection (only an undecodable frame does) nor drop the frame
+            try
+            {
+                // query responses complete on the reader (continuations run asynchronously), so a slow handler can never starve them
+                pendingQueries.TryComplete(node);
+                // the offline catch-up asks for the next batch when the stanzas flagged offline stop arriving
+                offlineBatches.NoteStanza(node);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error(new { err = ex.Message, node.tag }, "error in handling received frame");
+            }
             return false;
         }
 
@@ -358,24 +370,40 @@ namespace BaileysCSharp.Core.Socket
 
         #region Frame Events
 
-        /// <summary>Port of Baileys getErrorCodeFromStreamError.</summary>
+        /// <summary>Stream error code after which WhatsApp Web logs out (WAWebHandleStreamError).</summary>
+        private const int StreamErrorLogoutCode = 516;
+
+        /// <summary>
+        /// Port of Baileys getErrorCodeFromStreamError (WAWebHandleStreamError): a <c>&lt;conflict&gt;</c> child wins (replaced is 440, other types 401),
+        /// then the <c>code</c> attribute (516 is 401, others pass through), else 408.
+        /// </summary>
         internal static (string reason, int statusCode) GetErrorCodeFromStreamError(BinaryNode node)
         {
-            var reasonNode = GetAllBinaryNodeChildren(node).FirstOrDefault();
+            var conflictNode = GetBinaryNodeChild(node, "conflict");
+            var reasonNode = conflictNode ?? GetAllBinaryNodeChildren(node).FirstOrDefault();
             var reason = reasonNode?.tag ?? "unknown";
 
             int statusCode;
-            if (node.attrs != null && node.attrs.TryGetValue("code", out var code) && int.TryParse(code, out var parsed) && parsed != 0)
+            if (conflictNode != null)
             {
-                statusCode = parsed;
+                // a <conflict> wins over the code attribute, wherever it is among the children: "replaced" means another client took over,
+                // any other type is device_removed in WA Web (credentials cleared, logged out)
+                statusCode = conflictNode.getattr("type") == "replaced"
+                    ? (int)DisconnectReason.ConnectionReplaced
+                    : (int)DisconnectReason.LoggedOut;
             }
-            else if (reason == "conflict")
+            else if (node.attrs != null && node.attrs.TryGetValue("code", out var code) && !string.IsNullOrEmpty(code))
             {
-                statusCode = (int)DisconnectReason.ConnectionReplaced;
+                statusCode = int.TryParse(code, out var parsed) ? parsed : (int)DisconnectReason.ConnectionLost;
+                if (statusCode == StreamErrorLogoutCode)
+                {
+                    statusCode = (int)DisconnectReason.LoggedOut;
+                }
             }
             else
             {
-                statusCode = (int)DisconnectReason.BadSession;
+                // only closes the socket in WA Web, the credentials are fine
+                statusCode = (int)DisconnectReason.ConnectionLost;
             }
 
             if (statusCode == (int)DisconnectReason.RestartRequired)
@@ -472,12 +500,80 @@ namespace BaileysCSharp.Core.Socket
             }
 
             var pairingCode = customPairingCode ?? PairingCodeUtils.GeneratePairingCode();
-            Creds.PairingCode = pairingCode;
-            Creds.Me = PairingCodeUtils.BuildPairingMe(digits);
-            EV.Emit(EmitType.Update, Creds);
+            var creds = Creds;
+            var previousMe = creds.Me;
+            var previousPairingCode = creds.PairingCode;
+            var me = PairingCodeUtils.BuildPairingMe(digits);
+            creds.PairingCode = pairingCode;
+            creds.Me = me;
+            EV.Emit(EmitType.Update, creds);
 
-            await SendNodeAsync(PairingCodeUtils.BuildCompanionHello(Creds, SocketConfig.Browser, GenerateMessageTag())).ConfigureAwait(false);
+            // companion_hello is an RPC in WA Web (WASmaxMdCompanionHelloRPC): wait for the reply, so a refused request (bad-request,
+            // rate-overlimit, ...) throws instead of returning a code that can never link
+            try
+            {
+                await QueryAsync(PairingCodeUtils.BuildCompanionHello(creds, SocketConfig.Browser, GenerateMessageTag())).ConfigureAwait(false);
+            }
+            catch
+            {
+                // without this the next connection would see creds.me and log in with credentials that were never registered.
+                // Leave the creds alone if a later call has replaced them.
+                if (creds.PairingCode == pairingCode && ReferenceEquals(creds.Me, me))
+                {
+                    creds.PairingCode = previousPairingCode;
+                    creds.Me = previousMe;
+                    EV.Emit(EmitType.Update, creds);
+                }
+                throw;
+            }
+
             return pairingCode;
+        }
+
+        /// <summary>
+        /// Before pairing the server can retire the registration material the companion advertises (WAWebHandleCompanionReqRefreshNotification):
+        /// accepted with a <c>companion_reg_refresh</c> or <c>pair-device-rotate-qr</c> child, it rotates the adv secret and re-renders the QR on
+        /// screen with the same ref (no ref is spent). A session that already has <c>creds.me</c> (paired, or a pairing-code link in progress)
+        /// keeps its secret. The notification itself is acked by the notification handler, which works without <c>creds.me</c>.
+        /// </summary>
+        private Task<bool> OnCompanionRegRefresh(BinaryNode node)
+        {
+            if (GetBinaryNodeChild(node, "companion_reg_refresh") == null && GetBinaryNodeChild(node, "pair-device-rotate-qr") == null)
+            {
+                Logger.Warn(new { node.attrs }, "companion_reg_refresh without an expected child, ignoring");
+                return Task.FromResult(true);
+            }
+
+            var creds = Creds!;
+            if (creds.Me != null)
+            {
+                Logger.Debug("ignoring companion_reg_refresh: pairing already completed or in progress");
+                return Task.FromResult(true);
+            }
+
+            creds.AdvSecretKey = KeyHelper.RandomBytes(32).ToBase64();
+            EV.Emit(EmitType.Update, creds);
+            Logger.Info("rotated adv secret on companion_reg_refresh");
+            RefreshPairingQr();
+            return Task.FromResult(true);
+        }
+
+        /// <summary>Re-renders the pairing QR of the ref on screen (set while a QR flow is live on this connection).</summary>
+        private void RefreshPairingQr()
+        {
+            var @ref = currentQrRef;
+            if (@ref != null && IsConnected)
+            {
+                RenderQr(@ref);
+            }
+        }
+
+        // the adv secret is read per render: companion_reg_refresh rotates it while a QR is shown
+        private void RenderQr(string @ref)
+        {
+            var creds = Creds!;
+            var qr = string.Join(",", @ref, creds.NoiseKey.Public.ToBase64(), creds.SignedIdentityKey.Public.ToBase64(), creds.AdvSecretKey);
+            EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Qr = qr });
         }
 
         /// <summary>Baileys: <c>qrTimeout || 60_000</c> for the first QR, <c>qrTimeout || 20_000</c> for the following ones.</summary>
@@ -487,10 +583,6 @@ namespace BaileysCSharp.Core.Socket
         {
             try
             {
-                var noiseKeyB64 = Creds.NoiseKey.Public.ToBase64();
-                var identityKeyB64 = Creds.SignedIdentityKey.Public.ToBase64();
-                var advB64 = Creds.AdvSecretKey;
-
                 // Baileys: qrMs = qrTimeout || 60_000 for the first QR, qrTimeout || 20_000 for the following ones
                 var qrTimeout = QrLifetimeMs(SocketConfig.QrTimeout, first: true);
                 while (!token.IsCancellationRequested)
@@ -501,9 +593,8 @@ namespace BaileysCSharp.Core.Socket
                     if (refNodes.TryDequeue(out var refNode))
                     {
                         var @ref = Encoding.UTF8.GetString(refNode.ToByteArray());
-                        var qr = string.Join(",", @ref, noiseKeyB64, identityKeyB64, advB64);
-
-                        EV.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate() { Qr = qr });
+                        currentQrRef = @ref;
+                        RenderQr(@ref);
                     }
                     else
                     {
@@ -899,7 +990,7 @@ namespace BaileysCSharp.Core.Socket
         }
 
         /// <summary>Generates and uploads pre-keys; concurrent calls share one in-flight upload with retry and timeout (Baileys <c>uploadPreKeys</c>).</summary>
-        protected Task UploadPreKeys(int count = Constants.MIN_PREKEY_COUNT) => PreKeys.UploadPreKeysAsync(count);
+        protected Task UploadPreKeys(int count = Constants.INITIAL_PREKEY_COUNT) => PreKeys.UploadPreKeysAsync(count);
 
         #endregion
 
@@ -1039,7 +1130,17 @@ namespace BaileysCSharp.Core.Socket
 
         private BinaryNode DecodeFrame(NoiseHandler handler, byte[] frame)
         {
-            var node = handler.DecodeFrameToNode(frame);
+            BinaryNode node;
+            try
+            {
+                node = handler.DecodeFrameToNode(frame);
+            }
+            catch (Exception ex)
+            {
+                // the encrypted stream can't be read past this point: the throw ends the connection with this error
+                Logger.Error(new { err = ex.Message }, "error in decoding frame");
+                throw;
+            }
             if (Logger.Level == LogLevel.Trace)
             {
                 if (node.attrs.TryGetValue("id", out var id))
@@ -1157,7 +1258,7 @@ namespace BaileysCSharp.Core.Socket
 
         private NoiseHandler MakeNoiseHandler()
         {
-            return new NoiseHandler(EphemeralKeyPair, Logger, Creds?.RoutingInfo);
+            return new NoiseHandler(EphemeralKeyPair, Logger, Creds?.RoutingInfo, SocketConfig.NoiseCertificateRoot);
         }
 
         public void OnUnexpectedError(Exception error, string message)
@@ -1196,6 +1297,7 @@ namespace BaileysCSharp.Core.Socket
                 Logger.Trace(new { trace = error?.StackTrace }, error != null ? "connection errored" : "connection closed");
                 try { keepAliveCts?.Cancel(); } catch (ObjectDisposedException) { }
                 try { qrTimerToken?.Cancel(); } catch (ObjectDisposedException) { }
+                offlineBatches.Stop();
 
                 var reason = error ?? PendingQueries.ClosedError();
                 pendingQueries.FailAll(reason);

@@ -58,8 +58,9 @@ namespace BaileysCSharp.Tests.Socket
             time.Advance(TimeSpan.FromSeconds(2));
 
             var ex = Assert.ThrowsAsync<Boom>(async () => await query);
-            Assert.That(ex!.Message, Is.EqualTo("Timed Out"));
+            Assert.That(ex!.Message, Is.EqualTo("Timed out waiting for response to query slow"));
             Assert.That(ex.Data.StatusCode, Is.EqualTo(408));
+            Assert.That(ex.Data.Data, Is.EquivalentTo(new Dictionary<string, string> { ["msgId"] = "slow", ["timeoutMs"] = "60000" }));
             Assert.That(q.Count, Is.Zero);
             Assert.That(q.TryComplete(Response("slow")), Is.False);
         }
@@ -116,10 +117,37 @@ namespace BaileysCSharp.Tests.Socket
             var first = q.QueryAsync("dup", () => Task.CompletedTask, Timeout, TimeProvider.System);
             await WaitForCount(q, 1);
 
-            Assert.ThrowsAsync<InvalidOperationException>(async () => await q.QueryAsync("dup", () => Task.CompletedTask, Timeout, TimeProvider.System));
+            var ex = Assert.ThrowsAsync<Boom>(async () => await q.QueryAsync("dup", () => Task.CompletedTask, Timeout, TimeProvider.System));
+            Assert.That(ex!.Data.StatusCode, Is.EqualTo(409));
+            Assert.That(ex.Data.Data["msgId"], Is.EqualTo("dup"));
             Assert.That(q.Count, Is.EqualTo(1));
             Assert.That(q.TryComplete(Response("dup")), Is.True);
             await first;
+        }
+
+        [Test]
+        public async Task LateDuplicateResponse_IsReportedAndDropped_WithoutChangingTheResult()
+        {
+            var duplicates = new List<string>();
+            var q = new PendingQueries(duplicates.Add);
+            var first = Response("d");
+            first.attrs["n"] = "1";
+            var second = Response("d");
+            second.attrs["n"] = "2";
+            // both arrive while the query is still registered (here: during the send), before it could unregister itself
+            var query = q.QueryAsync("d", () =>
+            {
+                Assert.That(q.TryComplete(first), Is.True);
+                Assert.That(q.TryComplete(second), Is.False);
+                return Task.CompletedTask;
+            }, Timeout, TimeProvider.System);
+
+            Assert.That((await query.WaitAsync(Timeout)).attrs["n"], Is.EqualTo("1"));
+            Assert.That(duplicates, Is.EqualTo(new[] { "d" }));
+
+            // once the query finished, a later response with that id is just an unknown id
+            Assert.That(q.TryComplete(Response("d")), Is.False);
+            Assert.That(duplicates, Has.Count.EqualTo(1));
         }
 
         [Test]

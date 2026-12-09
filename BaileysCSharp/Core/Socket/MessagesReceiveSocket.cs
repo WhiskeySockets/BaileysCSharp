@@ -568,6 +568,9 @@ namespace BaileysCSharp.Core.Socket
                         BlocklistUtils.EmitBlocklistNotification(child, EV);
                     }
                     break;
+                case "companion_reg_refresh":
+                    // handled by the connection layer (CB:notification,type:companion_reg_refresh); only the ack is ours
+                    break;
                 case "link_code_companion_reg":
                     // pairing-code login: the primary device entered our code (Baileys link_code_companion_reg)
                     var finish = PairingCodeUtils.BuildCompanionFinish(Creds, node, GenerateMessageTag());
@@ -609,31 +612,48 @@ namespace BaileysCSharp.Core.Socket
                 {
                     lock (inFlightPreKeyLow)
                     {
-                        if (!inFlightPreKeyLow.Add(stanzaId))
+                        if (inFlightPreKeyLow.Contains(stanzaId))
                         {
                             return;
                         }
                     }
                 }
 
-                try
+                // WA Web (WAWebHandlePreKeyLow) only refills one-time pre-keys when <count> is present
+                var countChild = GetBinaryNodeChild(node, "count");
+                if (countChild == null)
                 {
-                    var countChild = GetBinaryNodeChild(node, "count");
-                    var count = countChild?.getattr("value").ToUInt32();
-                    var shouldUploadMorePreKeys = count < MIN_PREKEY_COUNT;
-                    Logger.Debug(new { count, shouldUploadMorePreKeys }, "recv pre-key count");
-                    if (shouldUploadMorePreKeys)
-                    {
-                        await UploadPreKeys();
-                    }
+                    Logger.Debug(new { node }, "encrypt notification without <count>, nothing to upload");
+                    return;
                 }
-                finally
+
+                // WA Web uploads on any <count> without reading the value: the server decides when the pool is low
+                Logger.Debug(new { count = countChild.getattr("value") }, "recv pre-key count, uploading pre-keys");
+                if (!string.IsNullOrEmpty(stanzaId))
                 {
-                    if (!string.IsNullOrEmpty(stanzaId))
-                    {
-                        lock (inFlightPreKeyLow) inFlightPreKeyLow.Remove(stanzaId);
-                    }
+                    lock (inFlightPreKeyLow) inFlightPreKeyLow.Add(stanzaId);
                 }
+
+                // a full batch takes a while to generate and upload: run it outside the notification lock so other
+                // notifications, and the ack of this one, do not wait for it
+                _ = DetachedTask.Run(async () =>
+                {
+                    try
+                    {
+                        await UploadPreKeys(INITIAL_PREKEY_COUNT).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        Logger.Error(new { ex.Message, stanzaId }, "pre-key low upload failed");
+                    }
+                    finally
+                    {
+                        if (!string.IsNullOrEmpty(stanzaId))
+                        {
+                            lock (inFlightPreKeyLow) inFlightPreKeyLow.Remove(stanzaId);
+                        }
+                    }
+                });
             }
             else
             {

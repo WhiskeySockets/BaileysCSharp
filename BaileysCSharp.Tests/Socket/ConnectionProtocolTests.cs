@@ -18,11 +18,12 @@ namespace BaileysCSharp.Tests.Socket
         }
 
         [Test]
-        public void StreamError_ConflictMapsToConnectionReplaced()
+        public void StreamError_ConflictWithoutTypeMapsToLoggedOut()
         {
+            // WA Web treats every conflict type other than "replaced" as device_removed (see M8PartATests for the full table)
             var (reason, status) = BaseSocket.GetErrorCodeFromStreamError(StreamError(null, "conflict"));
             Assert.That(reason, Is.EqualTo("conflict"));
-            Assert.That(status, Is.EqualTo((int)DisconnectReason.ConnectionReplaced));
+            Assert.That(status, Is.EqualTo((int)DisconnectReason.LoggedOut));
         }
 
         [Test]
@@ -36,11 +37,11 @@ namespace BaileysCSharp.Tests.Socket
         }
 
         [Test]
-        public void StreamError_UnknownDefaultsToBadSession()
+        public void StreamError_NoCodeAndNoConflictIsConnectionLost()
         {
             var (reason, status) = BaseSocket.GetErrorCodeFromStreamError(StreamError(null, null));
             Assert.That(reason, Is.EqualTo("unknown"));
-            Assert.That(status, Is.EqualTo((int)DisconnectReason.BadSession));
+            Assert.That(status, Is.EqualTo((int)DisconnectReason.ConnectionLost));
         }
 
         [Test]

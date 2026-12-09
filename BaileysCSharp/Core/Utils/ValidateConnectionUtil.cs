@@ -321,10 +321,32 @@ namespace BaileysCSharp.Core.Utils
 
 
 
+        /// <summary>
+        /// A pre-key upload iq with the creds update split in two halves (Baileys <c>getNextPreKeysNode</c>): <c>NextPreKeyId</c> is
+        /// applied to the creds at once (so a parallel generation never reuses the id range), <see cref="FirstUnuploadedPreKeyId"/> must
+        /// only be applied with <see cref="Commit"/> after the server confirmed the upload.
+        /// </summary>
+        internal sealed class PreKeysNode
+        {
+            public required BinaryNode Node { get; init; }
+            public required int FirstUnuploadedPreKeyId { get; init; }
+            public required AuthenticationCreds Creds { get; init; }
+
+            /// <summary>Advances <c>FirstUnuploadedPreKeyId</c> now that the server has the keys.</summary>
+            public void Commit() => Creds.FirstUnuploadedPreKeyId = Math.Max(Creds.FirstUnuploadedPreKeyId, FirstUnuploadedPreKeyId);
+        }
+
         public static async Task<BinaryNode> GetNextPreKeysNode(AuthenticationCreds creds, ISignalKeyStore keys, uint count)
         {
-            var preKeys = await GetNextPreKeys(creds, keys, count).ConfigureAwait(false);
+            var split = await GetNextPreKeysNodeSplit(creds, keys, count).ConfigureAwait(false);
+            split.Commit();
+            return split.Node;
+        }
 
+        internal static async Task<PreKeysNode> GetNextPreKeysNodeSplit(AuthenticationCreds creds, ISignalKeyStore keys, uint count)
+        {
+            var (preKeys, nextPreKeyId, firstUnuploaded) = await AllocatePreKeys(creds, keys, count).ConfigureAwait(false);
+            creds.NextPreKeyId = nextPreKeyId;
 
             var registration = new BinaryNode("registration", creds.RegistrationId.EncodeBigEndian());
             var type = new BinaryNode("type", Constants.KEY_BUNDLE_TYPE);
@@ -343,7 +365,7 @@ namespace BaileysCSharp.Core.Utils
                 },
             };
 
-            return iq;
+            return new PreKeysNode { Node = iq, FirstUnuploadedPreKeyId = firstUnuploaded, Creds = creds };
         }
 
         public static BinaryNode XmppSignedPreKey(SignedPreKey signedPreKey)
@@ -373,10 +395,19 @@ namespace BaileysCSharp.Core.Utils
 
         public static async Task<Dictionary<string, KeyPair>> GetNextPreKeys(AuthenticationCreds creds, ISignalKeyStore keys, uint count)
         {
+            var (preKeys, nextPreKeyId, firstUnuploaded) = await AllocatePreKeys(creds, keys, count).ConfigureAwait(false);
+            creds.NextPreKeyId = nextPreKeyId;
+            creds.FirstUnuploadedPreKeyId = firstUnuploaded;
+            return preKeys;
+        }
+
+        /// <summary>Generates (or reuses the generated but not yet uploaded) pre-keys and stores them. Does not touch the creds; returns the new id counters.</summary>
+        private static async Task<(Dictionary<string, KeyPair> preKeys, int nextPreKeyId, int firstUnuploadedPreKeyId)> AllocatePreKeys(AuthenticationCreds creds, ISignalKeyStore keys, uint count)
+        {
             var keySet = GenerateOrGetPreKeys(creds, checked((int)count));
 
-            creds.NextPreKeyId = Math.Max(keySet.LastPreKeyId + 1, creds.NextPreKeyId);
-            creds.FirstUnuploadedPreKeyId = Math.Max(creds.FirstUnuploadedPreKeyId, keySet.LastPreKeyId + 1);
+            var nextPreKeyId = Math.Max(keySet.LastPreKeyId + 1, creds.NextPreKeyId);
+            var firstUnuploaded = Math.Max(creds.FirstUnuploadedPreKeyId, keySet.LastPreKeyId + 1);
 
             var newKeys = new SignalDataSet();
             foreach (var item in keySet.NewPreKeys)
@@ -388,7 +419,7 @@ namespace BaileysCSharp.Core.Utils
             var preKeys = await GetPreKeys(keys, keySet.PreKeyRange[0], keySet.PreKeyRange[0] + keySet.PreKeyRange[1]).ConfigureAwait(false);
 
 
-            return preKeys;
+            return (preKeys, nextPreKeyId, firstUnuploaded);
         }
 
         private static async Task<Dictionary<string, KeyPair>> GetPreKeys(ISignalKeyStore keys, int min, int max)
