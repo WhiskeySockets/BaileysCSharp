@@ -25,9 +25,9 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        public static async Task<MessageHistoryModel> DownloadAndProcessHistorySyncNotification(Message.Types.HistorySyncNotification msg, ILogger? logger = null)
+        public static async Task<MessageHistoryModel> DownloadAndProcessHistorySyncNotification(Message.Types.HistorySyncNotification msg, ILogger? logger = null, string? host = null, HttpClient? client = null)
         {
-            var historyMsg = await GetHistorySync(msg).ConfigureAwait(false);
+            var historyMsg = await GetHistorySync(msg, host, client).ConfigureAwait(false);
             return ProcessHistoryMessage(historyMsg, logger);
         }
 
@@ -119,18 +119,18 @@ namespace BaileysCSharp.Core.Utils
         }
 
         /// <summary>Baileys <c>downloadAndProcessHistorySyncNotification</c>: an inline bootstrap payload is inflated directly, otherwise the blob is downloaded.</summary>
-        internal static async Task<HistorySync> GetHistorySync(HistorySyncNotification msg)
+        internal static async Task<HistorySync> GetHistorySync(HistorySyncNotification msg, string? host = null, HttpClient? client = null)
         {
             if (msg.HasInitialHistBootstrapInlinePayload && msg.InitialHistBootstrapInlinePayload.Length > 0)
             {
                 return HistorySync.Parser.ParseFrom(BufferReader.Inflate(msg.InitialHistBootstrapInlinePayload.ToByteArray()));
             }
-            return await DownloadHistory(msg).ConfigureAwait(false);
+            return await DownloadHistory(msg, host, client).ConfigureAwait(false);
         }
 
-        private static async Task<HistorySync> DownloadHistory(HistorySyncNotification msg)
+        private static async Task<HistorySync> DownloadHistory(HistorySyncNotification msg, string? host, HttpClient? client)
         {
-            var stream = await MediaMessageUtil.DownloadContentFromMessage(msg, "md-msg-hist", new MediaDownloadOptions());
+            var stream = await MediaMessageUtil.DownloadContentFromMessage(msg, "md-msg-hist", new MediaDownloadOptions { Host = host }, client);
             var buffer = BufferReader.Inflate(stream);
             var syncData = HistorySync.Parser.ParseFrom(buffer);
             return syncData;

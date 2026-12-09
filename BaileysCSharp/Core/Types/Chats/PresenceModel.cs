@@ -32,6 +32,21 @@ namespace BaileysCSharp.Core.Types.Chats
 
         public Dictionary<string, PresenceData> Presences { get; set; }
 
+        internal static bool TryMap(string? tag, out WAPresence presence)
+        {
+            presence = WAPresence.Unavailable;
+            return tag != null && Known.TryGetValue(tag, out presence);
+        }
+
+        private static readonly Dictionary<string, WAPresence> Known = new()
+        {
+            {"unavailable", WAPresence.Unavailable },
+            {"available", WAPresence.Available },
+            {"composing", WAPresence.Composing },
+            {"recording", WAPresence.Recording },
+            {"paused", WAPresence.Paused },
+        };
+
         internal static WAPresence Map(string tag)
         {
             var dict = new Dictionary<string, WAPresence>()

@@ -21,6 +21,9 @@ namespace BaileysCSharp.Core.Utils
     public static partial class MediaMessageUtil
     {
         const string DEF_HOST = "mmg.whatsapp.net";
+
+        /// <summary>Baileys <c>DEF_MEDIA_HOST</c>: the media CDN host used until a media_conn supplied one.</summary>
+        public const string DefaultMediaHost = DEF_HOST;
         const int AES_CHUNK_SIZE = 16;
         const int MAC_LENGTH = 10;
 

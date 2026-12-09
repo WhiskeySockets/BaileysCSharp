@@ -7,6 +7,7 @@ using BaileysCSharp.Core.Socket.Client;
 using BaileysCSharp.Core.Store;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Chats;
+using BaileysCSharp.Core.Types.Media;
 using BaileysCSharp.Core.Utils;
 using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
@@ -847,6 +848,78 @@ namespace BaileysCSharp.Core.Socket
             var result = await pendingQueries.QueryAsync(id, () => SendNodeAsync(iq, ct), effectiveTimeout, Time, ct).ConfigureAwait(false);
             AssertNodeErrorFree(result);
             return result;
+        }
+
+        /// <summary>The latest media_conn (Baileys <c>mediaConn</c>).</summary>
+        public MediaConnInfo CurrentMedia { get; set; }
+
+        private volatile string mediaHost = MediaMessageUtil.DefaultMediaHost;
+
+        /// <summary>Baileys <c>getMediaHost</c>: the per-socket CDN host of the latest media_conn, <see cref="MediaMessageUtil.DefaultMediaHost"/> until one was fetched.</summary>
+        public string MediaHost { get => mediaHost; private set => mediaHost = value; }
+
+        /// <summary>Baileys <c>refreshMediaConn</c>: the media_conn (upload auth and hosts), cached for its ttl. Updates <see cref="MediaHost"/>.</summary>
+        public async Task<MediaConnInfo> RefreshMediaConn(bool refresh = false)
+        {
+            if (CurrentMedia == null)
+            {
+                refresh = true;
+            }
+            else
+            {
+                DateTime currentTime = DateTime.Now;
+                DateTime fetchDateTime = CurrentMedia.FetchDate;
+                var ttlInSeconds = CurrentMedia.Ttl;
+                TimeSpan timeDifference = currentTime - fetchDateTime;
+                double millisecondsDifference = timeDifference.TotalMilliseconds;
+                if (millisecondsDifference > ttlInSeconds * 1000)
+                {
+                    refresh = true;
+                }
+            }
+
+            if (refresh)
+            {
+                var result = await Query(new BinaryNode()
+                {
+                    tag = "iq",
+                    attrs =
+                    {
+                        { "type","set" },
+                        { "xmlns", "w:m" },
+                        {"to" , S_WHATSAPP_NET }
+                    },
+                    content = new BinaryNode[]
+                    {
+                    new BinaryNode()
+                    {
+                        tag = "media_conn",
+                        attrs = {}
+                    }
+                    }
+                });
+
+                var mediaConnNode = GetBinaryNodeChild(result, "media_conn");
+                var hostNodes = GetBinaryNodeChildren(mediaConnNode, "host");
+                CurrentMedia = new MediaConnInfo()
+                {
+                    Auth = mediaConnNode.getattr("auth") ?? "",
+                    Ttl = mediaConnNode.getattr("ttl")?.ToUInt64(),
+                    FetchDate = DateTime.Now,
+                    Hosts = hostNodes.Select(x => new MediaHost
+                    {
+                        HostName = x.getattr("hostname") ?? "",
+                        MaxContentLengthBytes = x.getattr("maxContentLengthBytes").ToUInt32(),
+                    }).ToArray()
+                };
+                if (CurrentMedia.Hosts.Length > 0 && !string.IsNullOrEmpty(CurrentMedia.Hosts[0].HostName))
+                {
+                    MediaHost = CurrentMedia.Hosts[0].HostName;
+                }
+                Logger.Debug("fetched media connection");
+            }
+
+            return CurrentMedia;
         }
 
         /// <summary>Baileys <c>wamBuffer</c> (<c>publicWAMBuffer</c>): the analytics buffer callers fill; nothing is sent automatically.</summary>

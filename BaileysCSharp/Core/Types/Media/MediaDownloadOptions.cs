@@ -11,5 +11,8 @@ namespace BaileysCSharp.Core.Types.Media
     {
         public int StartByte { get; set; }
         public int EndByte { get; set; }
+
+        /// <summary>Media CDN host (Baileys <c>options.host</c>, from the socket's media_conn); null uses <see cref="Utils.MediaMessageUtil.DefaultMediaHost"/>.</summary>
+        public string? Host { get; set; }
     }
 }

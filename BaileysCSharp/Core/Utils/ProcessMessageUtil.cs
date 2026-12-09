@@ -82,7 +82,7 @@ namespace BaileysCSharp.Core.Utils
         }
 
 
-        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, ILogger? logger = null, SignalRepository? repository = null, PlaceholderResendCache? placeholderResendCache = null, Func<MessageKey, Task<Message?>>? getMessage = null)
+        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, ILogger? logger = null, SignalRepository? repository = null, PlaceholderResendCache? placeholderResendCache = null, Func<MessageKey, Task<Message?>>? getMessage = null, Func<string>? getMediaHost = null)
         {
             var meId = creds.Me.ID;
             Task<string?> GetPnForLid(string lid) => repository != null ? repository.LidMapping.GetPnForLidAsync(lid) : Task.FromResult<string?>(null);
@@ -133,7 +133,7 @@ namespace BaileysCSharp.Core.Utils
                                     ev.Emit(EmitType.Update, creds);
                                 }
 
-                                var data = await HistoryUtil.DownloadAndProcessHistorySyncNotification(histNotification, logger);
+                                var data = await HistoryUtil.DownloadAndProcessHistorySyncNotification(histNotification, logger, getMediaHost?.Invoke());
                                 if (data.LidPnMappings?.Count > 0)
                                 {
                                     logger?.Debug(new { count = data.LidPnMappings.Count }, "processing LID-PN mappings from history sync");
@@ -227,28 +227,8 @@ namespace BaileysCSharp.Core.Utils
                         }
                         break;
                     case Message.Types.ProtocolMessage.Types.Type.LidMigrationMappingSync:
-                        {
-                            var payload = LIDMigrationMappingSyncPayload.Parser.ParseFrom(protocolMsg.LidMigrationMappingSyncMessage.EncodedMappingPayload);
-                            logger?.Debug(new { count = payload.PnToLidMappings.Count, payload.ChatDbMigrationTimestamp }, "got lid mappings and chat db migration timestamp");
-                            var pairs = payload.PnToLidMappings
-                                .Select(m => new LidMapping($"{m.Pn}@s.whatsapp.net", $"{(m.LatestLid != 0 ? m.LatestLid : m.AssignedLid)}@lid"))
-                                .ToList();
-                            if (repository != null && pairs.Count > 0)
-                            {
-                                try
-                                {
-                                    await repository.LidMapping.StoreLidPnMappingsAsync(pairs).ConfigureAwait(false);
-                                    foreach (var pair in pairs)
-                                    {
-                                        await repository.MigrateSessionAsync(pair.Pn, pair.Lid).ConfigureAwait(false);
-                                    }
-                                }
-                                catch (Exception ex)
-                                {
-                                    logger?.Warn(new { ex.Message }, "failed to store LID migration mappings");
-                                }
-                            }
-                        }
+                        // WAWebHandleMsgProcess drops it: client-to-LID migration is no longer supported
+                        logger?.Debug(new { msgId = message.Key.Id }, "ignoring LID migration mapping sync, no longer supported");
                         break;
                             
 

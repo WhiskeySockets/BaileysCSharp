@@ -42,8 +42,6 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
-        public MediaConnInfo CurrentMedia { get; set; }
-
         /// <summary>usync device lists (Baileys <c>userDevicesCache</c> + <c>devicesMutex</c>, 5 min TTL), also updated by device notifications.</summary>
         protected internal UserDevicesCache UserDevices { get; }
 
@@ -1121,63 +1119,5 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
-        public async Task<MediaConnInfo> RefreshMediaConn(bool refresh = false)
-        {
-            if (CurrentMedia == null)
-            {
-                refresh = true;
-            }
-            else
-            {
-                DateTime currentTime = DateTime.Now;
-                DateTime fetchDateTime = CurrentMedia.FetchDate;
-                var ttlInSeconds = CurrentMedia.Ttl;
-                TimeSpan timeDifference = currentTime - fetchDateTime;
-                double millisecondsDifference = timeDifference.TotalMilliseconds;
-                if (millisecondsDifference > ttlInSeconds * 1000)
-                {
-                    refresh = true;
-                }
-            }
-
-            if (refresh)
-            {
-                var result = await Query(new BinaryNode()
-                {
-                    tag = "iq",
-                    attrs =
-                    {
-                        { "type","set" },
-                        { "xmlns", "w:m" },
-                        {"to" , S_WHATSAPP_NET }
-                    },
-                    content = new BinaryNode[]
-                    {
-                    new BinaryNode()
-                    {
-                        tag = "media_conn",
-                        attrs = {}
-                    }
-                    }
-                });
-
-                var mediaConnNode = GetBinaryNodeChild(result, "media_conn");
-                var hostNodes = GetBinaryNodeChildren(mediaConnNode, "host");
-                CurrentMedia = new MediaConnInfo()
-                {
-                    Auth = mediaConnNode.getattr("auth") ?? "",
-                    Ttl = mediaConnNode.getattr("ttl")?.ToUInt64(),
-                    FetchDate = DateTime.Now,
-                    Hosts = hostNodes.Select(x => new MediaHost
-                    {
-                        HostName = x.getattr("hostname") ?? "",
-                        MaxContentLengthBytes = x.getattr("maxContentLengthBytes").ToUInt32(),
-                    }).ToArray()
-                };
-                Logger.Debug("fetched media connection");
-            }
-
-            return CurrentMedia;
-        }
     }
 }

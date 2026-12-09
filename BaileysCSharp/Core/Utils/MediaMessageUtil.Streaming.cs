@@ -34,19 +34,19 @@ namespace BaileysCSharp.Core.Utils
 
         // ------------------------------------------------------------------------------------------------ download
 
-        public static async Task<byte[]> DownloadContentFromMessage(ExternalBlobReference blob, string type, MediaDownloadOptions options)
+        public static async Task<byte[]> DownloadContentFromMessage(ExternalBlobReference blob, string type, MediaDownloadOptions options, HttpClient? client = null)
         {
             using var output = new MemoryStream();
-            await DownloadEncryptedContentAsync($"https://{DEF_HOST}{blob.DirectPath}", GetMediaKeys(blob.MediaKey.ToByteArray(), type), options, output,
-                blob.FileEncSha256?.ToByteArray(), stageOutput: false).ConfigureAwait(false);
+            await DownloadEncryptedContentAsync(GetUrlFromDirectPath(blob.DirectPath, options.Host ?? DEF_HOST), GetMediaKeys(blob.MediaKey.ToByteArray(), type), options, output,
+                blob.FileEncSha256?.ToByteArray(), stageOutput: false, client: client).ConfigureAwait(false);
             return output.ToArray();
         }
 
-        public static async Task<byte[]> DownloadContentFromMessage(Message.Types.HistorySyncNotification blob, string type, MediaDownloadOptions options)
+        public static async Task<byte[]> DownloadContentFromMessage(Message.Types.HistorySyncNotification blob, string type, MediaDownloadOptions options, HttpClient? client = null)
         {
             using var output = new MemoryStream();
-            await DownloadEncryptedContentAsync($"https://{DEF_HOST}{blob.DirectPath}", GetMediaKeys(blob.MediaKey.ToByteArray(), type), options, output,
-                blob.FileEncSha256?.ToByteArray(), stageOutput: false).ConfigureAwait(false);
+            await DownloadEncryptedContentAsync(GetUrlFromDirectPath(blob.DirectPath, options.Host ?? DEF_HOST), GetMediaKeys(blob.MediaKey.ToByteArray(), type), options, output,
+                blob.FileEncSha256?.ToByteArray(), stageOutput: false, client: client).ConfigureAwait(false);
             return output.ToArray();
         }
 
@@ -56,7 +56,7 @@ namespace BaileysCSharp.Core.Utils
         /// start/end) cannot be verified and are written directly.
         /// </summary>
         public static Task DownloadContentFromMessage(ExternalBlobReference blob, string type, MediaDownloadOptions options, Stream output, CancellationToken ct = default)
-            => DownloadEncryptedContentAsync($"https://{DEF_HOST}{blob.DirectPath}", GetMediaKeys(blob.MediaKey.ToByteArray(), type), options, output,
+            => DownloadEncryptedContentAsync(GetUrlFromDirectPath(blob.DirectPath, options.Host ?? DEF_HOST), GetMediaKeys(blob.MediaKey.ToByteArray(), type), options, output,
                 blob.FileEncSha256?.ToByteArray(), stageOutput: true, ct: ct);
 
         /// <summary>Baileys <c>downloadEncryptedContent</c>, including the <c>Range</c> request for start/end byte downloads.</summary>
