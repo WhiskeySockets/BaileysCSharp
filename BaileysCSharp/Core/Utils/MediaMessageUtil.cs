@@ -87,8 +87,58 @@ namespace BaileysCSharp.Core.Utils
 
 
 
-        /// <summary>Baileys <c>getUrlFromDirectPath</c>.</summary>
-        public static string GetUrlFromDirectPath(string directPath, string host = DEF_HOST) => $"https://{host}{directPath}";
+        /// <summary>
+        /// Baileys <c>getUrlFromDirectPath</c>. <paramref name="directPath"/> comes from the message, so it must be a plain path: anything that could change
+        /// the host the request goes to (<c>@attacker.example/x</c>, <c>.attacker.example/x</c>, <c>//attacker.example/x</c>) is a <see cref="Boom"/> 400.
+        /// <paramref name="host"/> is trusted (our own media connection).
+        /// </summary>
+        public static string GetUrlFromDirectPath(string directPath, string host = DEF_HOST)
+        {
+            if (string.IsNullOrEmpty(directPath) || !directPath.StartsWith('/') || directPath.StartsWith("//"))
+            {
+                throw InvalidMediaUrl("Invalid media directPath");
+            }
+
+            var url = $"https://{host}{directPath}";
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed) || !Uri.TryCreate($"https://{host}", UriKind.Absolute, out var expected))
+            {
+                throw InvalidMediaUrl("Invalid media URL");
+            }
+
+            if (parsed.Scheme != Uri.UriSchemeHttps || !string.Equals(parsed.Authority, expected.Authority, StringComparison.OrdinalIgnoreCase))
+            {
+                throw InvalidMediaUrl("Invalid media URL");
+            }
+
+            return url;
+        }
+
+        private static Boom InvalidMediaUrl(string message) => new(message, new BoomData(400));
+
+        // Some media messages (stickers, voice notes, images) carry a url on a.whatsapp.net, which does not resolve; their directPath is valid
+        private const string PlaceholderMediaHost = "a.whatsapp.net";
+        private const string MediaHostDomain = "whatsapp.net";
+
+        /// <summary>Baileys <c>isWhatsAppMediaHost</c>: whether a host may serve WhatsApp media. Only WhatsApp's own domain is accepted (not the placeholder host).</summary>
+        public static bool IsWhatsAppMediaHost(string? host)
+        {
+            if (string.IsNullOrEmpty(host)) return false;
+            var hostname = host.ToLowerInvariant();
+            return hostname != PlaceholderMediaHost && hostname.EndsWith("." + MediaHostDomain, StringComparison.Ordinal);
+        }
+
+
+        /// <summary>Baileys <c>REUPLOAD_REQUIRED_STATUS</c>: a download failing with 404 or 410 means the media expired and must be re-uploaded by the phone.</summary>
+        public static bool IsReuploadRequired(Exception? error)
+        {
+            int? status = error switch
+            {
+                HttpRequestException { StatusCode: { } code } => (int)code,
+                Boom { Data: { } data } => data.StatusCode,
+                _ => null,
+            };
+            return status is 404 or 410;
+        }
 
         public static string EncodeBase64EncodedStringForUpload(string b64)
         {

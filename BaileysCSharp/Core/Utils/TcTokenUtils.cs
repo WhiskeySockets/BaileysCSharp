@@ -40,8 +40,8 @@ namespace BaileysCSharp.Core.Utils
         /// </summary>
         public static bool IsRegularUser(string? jid)
         {
-            if (string.IsNullOrEmpty(jid)) return false;
-            var user = jid.Split('@')[0];
+            var user = JidUtils.JidDecode(jid)?.User;
+            if (string.IsNullOrEmpty(jid) || string.IsNullOrEmpty(user)) return false;
             if (user == "0") return false;
             if (BotPhone.IsMatch(user)) return false;
             if (IsJidMetaAI(jid)) return false;
@@ -97,6 +97,51 @@ namespace BaileysCSharp.Core.Utils
             }
 
             set.Set(SignalKeyTypes.TcToken, IndexKey, new TcTokenEntry { Token = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(merged)) });
+        }
+
+        // one lock set per key store: the index read, merge and write of two concurrent callers must not interleave (a lost addition would
+        // drop a contact from pruning); the store itself has no cross-call record lock
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ISignalKeyStore, BaileysCSharp.Core.Signal.LibSignal.AddressQueue> TokenLocks = new();
+
+        /// <summary>
+        /// Baileys <c>commitTcTokenWithIndex</c>: atomically commits a tctoken index update and the accompanying per-jid token writes.
+        /// The read, merge and write run under a lock on the <c>__index</c> record plus every record in <paramref name="updates"/>
+        /// (acquired in a fixed order), so concurrent callers cannot clobber each other's additions. Each update receives the entry
+        /// currently stored (read under the lock) and returns the entry to write, or null to delete it.
+        /// </summary>
+        public static async Task CommitTcTokenWithIndexAsync(ISignalKeyStore keys, IEnumerable<string> addedJids,
+            IReadOnlyDictionary<string, Func<TcTokenEntry?, TcTokenEntry?>>? updates = null)
+        {
+            var queue = TokenLocks.GetValue(keys, _ => new BaileysCSharp.Core.Signal.LibSignal.AddressQueue());
+            var lockIds = new SortedSet<string>(StringComparer.Ordinal) { IndexKey };
+            if (updates != null) foreach (var id in updates.Keys) lockIds.Add(id);
+
+            async Task Commit()
+            {
+                var write = new SignalDataSet();
+                if (updates != null)
+                {
+                    foreach (var (id, update) in updates)
+                    {
+                        var current = await keys.GetOneAsync(SignalKeyTypes.TcToken, id).ConfigureAwait(false);
+                        write.Set(SignalKeyTypes.TcToken, id, update(current));
+                    }
+                }
+
+                await AddMergedIndexAsync(keys, write, addedJids).ConfigureAwait(false);
+                await keys.SetAsync(write).ConfigureAwait(false);
+            }
+
+            // nested in fixed order (the set is sorted), so two callers with overlapping records cannot deadlock
+            Func<Task> work = Commit;
+            foreach (var id in lockIds.Reverse())
+            {
+                var inner = work;
+                var lockId = id;
+                work = () => queue.RunAsync("tctoken:" + lockId, inner);
+            }
+
+            await work().ConfigureAwait(false);
         }
 
         /// <summary>Baileys <c>resolveTcTokenJid</c>: the LID of the contact when mapped (WA Web stores under the LID), else the jid itself.</summary>

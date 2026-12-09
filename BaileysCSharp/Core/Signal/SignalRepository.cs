@@ -252,6 +252,28 @@ namespace BaileysCSharp.Core.Signal
             return Keys.TransactionAsync(() => sessionBuilder.InitOutGoingAsync(session), jid);
         }
 
+        /// <summary>Baileys <c>hasSenderKey</c>: whether a sender key of ours exists for <paramref name="group"/> under <paramref name="meId"/>.</summary>
+        public async Task<bool> HasSenderKeyAsync(string group, string meId)
+        {
+            var record = await Storage.LoadSenderKeyAsync(JidToSignalSenderKeyName(group, meId)).ConfigureAwait(false);
+            return !record.IsEmpty;
+        }
+
+        /// <summary>
+        /// Baileys <c>getSenderKeyDistributionMessage</c>: our sender key for <paramref name="group"/> as the bytes of a distribution message
+        /// (version byte 51 + protobuf), creating the key when there is none.
+        /// </summary>
+        public Task<byte[]> GetSenderKeyDistributionMessageAsync(string group, string meId)
+        {
+            var senderName = JidToSignalSenderKeyName(group, meId);
+            var builder = new GroupSessionBuilder(Storage);
+            return Keys.TransactionAsync(async () =>
+            {
+                var message = await builder.CreateAsync(senderName).ConfigureAwait(false);
+                return new byte[] { 51 }.Concat(message.ToByteArray()).ToArray();
+            }, group);
+        }
+
         public Task<GroupCipherMessage> EncryptGroupMessageAsync(string group, string meId, byte[] bytes)
         {
             var senderName = JidToSignalSenderKeyName(group, meId);

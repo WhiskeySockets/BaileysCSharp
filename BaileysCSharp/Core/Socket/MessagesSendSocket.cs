@@ -6,6 +6,7 @@ using BaileysCSharp.Core.Signal.Group;
 using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Media;
+using BaileysCSharp.Core.Types.Groups;
 using BaileysCSharp.Core.Types.Messages;
 using BaileysCSharp.Core.Types.Sending;
 using BaileysCSharp.Core.Types.Sending.Interfaces;
@@ -57,8 +58,8 @@ namespace BaileysCSharp.Core.Socket
             UserDevices = config.UserDevicesCache ?? new UserDevicesCache(config.TimeProvider, config.Logger);
         }
 
-        /// <summary>The <c>receipt</c> stanza of Baileys <c>sendReceipt</c>: <paramref name="timestamp"/> (unix seconds) is added for read receipts.</summary>
-        internal static BinaryNode BuildReceiptNode(string jid, string? participant, IReadOnlyList<string> messageIds, string type, long timestamp)
+        /// <summary>The <c>receipt</c> stanza of Baileys <c>sendReceipt</c>: <paramref name="timestamp"/> (unix seconds) is added for read receipts; <paramref name="receiptClass"/> (<c>status</c>) sets the class.</summary>
+        internal static BinaryNode BuildReceiptNode(string jid, string? participant, IReadOnlyList<string> messageIds, string type, long timestamp, string? receiptClass = null)
         {
             if (messageIds == null || messageIds.Count == 0)
             {
@@ -67,6 +68,12 @@ namespace BaileysCSharp.Core.Socket
 
             var node = new BinaryNode("receipt");
             node.attrs["id"] = messageIds[0];
+
+            // class="status" marks the receipt of a status publication (Baileys receiptClass)
+            if (!string.IsNullOrEmpty(receiptClass))
+            {
+                node.attrs["class"] = receiptClass;
+            }
 
             if (type == MessageReceiptType.Read || type == MessageReceiptType.ReadSelf)
             {
@@ -109,9 +116,9 @@ namespace BaileysCSharp.Core.Socket
         }
 
         /// <summary>Baileys <c>sendReceipt</c>: generic receipt (delivery, read, played, ...).</summary>
-        public async Task SendReceipt(string jid, string? participant, IReadOnlyList<string> messageIds, string type)
+        public async Task SendReceipt(string jid, string? participant, IReadOnlyList<string> messageIds, string type, string? receiptClass = null)
         {
-            var node = BuildReceiptNode(jid, participant, messageIds, type, SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds());
+            var node = BuildReceiptNode(jid, participant, messageIds, type, SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds(), receiptClass);
             Logger.Debug(new { node.attrs, messageIds }, "sending receipt for messages");
             await SendNodeAsync(node).ConfigureAwait(false);
         }
@@ -486,11 +493,19 @@ namespace BaileysCSharp.Core.Socket
                 }
 
 
+                // buttons, list and interactive messages need a <biz> node or receivers drop them (Baileys getBizNodeForMessage)
+                var additionalNodes = new List<BinaryNode>();
+                if (InteractiveMessageUtil.GetBizNodeForMessage(fullMsg.Message) is { } bizNode)
+                {
+                    additionalNodes.Add(bizNode);
+                }
+
                 await RelayMessage(jid, fullMsg.Message, new MessageRelayOptions()
                 {
                     MessageID = fullMsg.Key.Id,
                     StatusJidList = options?.StatusJidList,
                     AdditionalAttributes = additionalAttributes,
+                    AdditionalNodes = additionalNodes,
                 });
 
                 fullMsg.MessageTimestamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -504,11 +519,31 @@ namespace BaileysCSharp.Core.Socket
 
         }
 
+        // serializes relays per group and per status broadcast, so sender-key chain order and sender-key memory updates stay in wire order
+        private readonly BaileysCSharp.Core.Signal.LibSignal.AddressQueue groupRelayQueue = new();
+
+        /// <summary>
+        /// Baileys <c>resetGroupSenderKeyMemory</c>: forgets which devices of the group hold our sender key, so the next send distributes it
+        /// again. Runs in the group's relay order.
+        /// </summary>
+        public Task ResetGroupSenderKeyMemory(string jid)
+            => groupRelayQueue.RunAsync(jid, () => Keys.TransactionAsync(
+                async () => await Keys.SetOneAsync(SignalKeyTypes.SenderKeyMemory, jid, null).ConfigureAwait(false),
+                "sender-key-memory:" + jid));
+
         /// <summary>Baileys <c>relayMessage</c>: encrypts and sends <paramref name="message"/>; returns the message id.</summary>
-        public async Task<string> RelayMessage(string jid, Message message, IMessageRelayOptions options)
+        public Task<string> RelayMessage(string jid, Message message, IMessageRelayOptions options)
+            => IsJidGroup(jid) || IsJidStatusBroadcast(jid)
+                ? groupRelayQueue.RunAsync(jid, () => RelayMessageInternal(jid, message, options))
+                : RelayMessageInternal(jid, message, options);
+
+        private async Task<string> RelayMessageInternal(string jid, Message message, IMessageRelayOptions options)
         {
             var meId = Creds.Me.ID;
-            var shouldIncludeDeviceIdentity = false;
+            var meLid = Creds.Me.LID;
+            var isRetryResend = !string.IsNullOrEmpty(options.Participant?.Jid);
+            // a retry resend always carries the device identity
+            var shouldIncludeDeviceIdentity = isRetryResend;
 
             var jidDecoded = JidDecode(jid);
             var user = jidDecoded.User;
@@ -519,15 +554,13 @@ namespace BaileysCSharp.Core.Socket
             var isGroup = server == "g.us";
             var isStatus = jid == statusId;
             var isLid = server == "lid";
+            var isGroupOrStatus = isGroup || isStatus;
 
             options.MessageID = options.MessageID ?? GenerateMessageID();
 
             // Baileys: useUserDevicesCache = useUserDevicesCache !== false
             var useUserDevicesCache = options.UseUserDevicesCache != false;
-            var meLid = Creds.Me.LID;
-            var isRetryResend = options.Participant != null;
             Message? reportingMessage = null;
-
 
             var participants = new List<BinaryNode>();
             var destinationJid = (!isStatus) ? JidEncode(user, isLid ? "lid" : isGroup ? "g.us" : isNewsletter ? "newsletter" : "s.whatsapp.net") : statusId;
@@ -544,15 +577,22 @@ namespace BaileysCSharp.Core.Socket
                 MessageContextInfo = message.MessageContextInfo
             };
 
+            // the caller's dictionary is not changed (a retry reuses it)
+            var additionalAttributes = options.AdditionalAttributes != null
+                ? new Dictionary<string, string>(options.AdditionalAttributes)
+                : new Dictionary<string, string>();
 
-            if (options.Participant != null)
+            // devices that now hold our sender key; written after the send went out
+            Dictionary<string, bool>? senderKeyMemoryUpdate = null;
+
+            if (isRetryResend)
             {
                 // when the retry request is not for a group
                 // only send to the specific device that asked for a retry
                 // otherwise the message is sent out to every device that should be a recipient
                 if (!isGroup && !isStatus)
                 {
-                    options.AdditionalAttributes["device_fanout"] = "false";
+                    additionalAttributes["device_fanout"] = "false";
                 }
 
                 var participantJidDecoded = JidDecode(options.Participant.Jid);
@@ -565,103 +605,14 @@ namespace BaileysCSharp.Core.Socket
                 });
             }
 
+            // the attributes every <enc> of this send carries (mediatype, native_flow_name, decrypt-fail)
+            var mediaType = GetMediaType(message);
+            var encAttrs = MessageStanzaUtil.BuildEncAttrs(message, mediaType);
 
             // encrypt + sender-key bookkeeping + send happen in one key-store transaction (Baileys relayMessage)
             await Keys.TransactionAsync(async () =>
             {
-            var mediaType = GetMediaType(message);
-            if (isGroup || isStatus) // Group and Status
-            {
-
-                var groupData = await SocketConfig.CachedGroupMetadata(jid, CancellationToken.None);
-                if (groupData == null)
-                {
-                    groupData = await GroupMetaData(jid);
-                }
-
-
-                var senderKeyMap = await Keys.GetOneAsync(SignalKeyTypes.SenderKeyMemory, jid) ?? new SenderKeyMemory();
-
-                if (options.Participant == null)
-                {
-                    var participantsList = groupData.Participants.Select(x => x.ID).ToList();
-
-                    if (isStatus && options.StatusJidList?.Count > 0)//TODO
-                    {
-                        participantsList.AddRange(options.StatusJidList);
-                    }
-
-
-                    var additionalDevices = await GetUSyncDevices(participantsList.ToArray(), useUserDevicesCache, false);
-
-                    devices.AddRange(additionalDevices);
-                }
-
-
-                var patched = SocketConfig.PatchMessageBeforeSending(message, devices.Select(x => DeviceJid(x, isLid)).ToArray());
-                reportingMessage = patched;
-                var bytes = EncodeWAMessage(patched);//.ToByteArray();
-
-                var encGroup = await Repository.EncryptGroupMessageAsync(destinationJid, meId, bytes);
-
-
-                List<string> senderKeyJids = new List<string>();
-                // ensure a connection is established with every device
-                foreach (var item in devices)
-                {
-                    var deviceJid = DeviceJid(item, isLid);
-                    // hosted devices (and the hosted device id 99) never get a sender key
-                    if (IsHostedLidUser(deviceJid) || IsHostedPnUser(deviceJid) || item.Device == 99) continue;
-                    if (!senderKeyMap.ContainsKey(deviceJid) || options.Participant != null)
-                    {
-                        senderKeyJids.Add(deviceJid);
-                        // store that this person has had the sender keys sent to them
-                        senderKeyMap[deviceJid] = true;
-                    }
-                }
-
-                // if there are some participants with whom the session has not been established
-                // if there are, we re-send the senderkey
-                if (senderKeyJids.Count > 0)
-                {
-                    var senderKeyMsg = new Message()
-                    {
-                        SenderKeyDistributionMessage = new Message.Types.SenderKeyDistributionMessage()
-                        {
-                            AxolotlSenderKeyDistributionMessage = encGroup.SenderKeyDistributionMessage.ToByteString(),
-                            GroupId = jid
-                        }
-                    };
-
-                    await AssertSessions(senderKeyJids, false);
-
-                    Dictionary<string, string> mediaTypeAttr = new Dictionary<string, string>()
-                {
-                    {"mediatype",mediaType }
-                };
-                    var result = await CreateParticipantNodesAsync(senderKeyJids.ToArray(), senderKeyMsg, mediaType != null ? mediaTypeAttr : null);
-                    shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || result.ShouldIncludeDeviceIdentity;
-
-                    participants.AddRange(result.Nodes);
-                }
-
-
-                binaryNodeContent.Add(new BinaryNode()
-                {
-                    tag = "enc",
-                    attrs =
-                    {
-                        {"v","2" },
-                        {"type","skmsg" },
-
-                    },
-                    content = encGroup.CipherText
-
-                });
-
-                await Keys.SetOneAsync(SignalKeyTypes.SenderKeyMemory, jid, senderKeyMap);
-            }
-            else if (isNewsletter)
+            if (isNewsletter)
             {
                 var patched = SocketConfig.PatchMessageBeforeSending(message, []);
                 var bytes = EncodeNewsletterMessage(patched);
@@ -673,78 +624,227 @@ namespace BaileysCSharp.Core.Socket
             }
             else
             {
-                // ADDRESSING CONSISTENCY (Baileys): own identity matches the conversation (LID for @lid chats, PN otherwise)
-                var ownId = isLid && !string.IsNullOrEmpty(meLid) ? meLid : meId;
-                var ownUser = JidDecode(ownId).User;
-                var mePnUser = JidDecode(meId).User;
-                var meLidUser = string.IsNullOrEmpty(meLid) ? null : JidDecode(meLid)?.User;
-
-                if (!isRetryResend)
+                // WA Web marks view once media on the stanza too, not only in the protobuf (WAWebSendMsgMetaNode)
+                if (MessageStanzaUtil.IsViewOnceMedia(message))
                 {
-                    var targetServer = isLid ? "lid" : "s.whatsapp.net";
-                    devices.Add(new DeviceWithJid() { User = user, Device = 0, Server = targetServer, Jid = JidEncode(user, targetServer, 0) });
-                    if (user != ownUser)
+                    binaryNodeContent.Add(MessageStanzaUtil.ViewOnceMetaNode());
+                }
+
+                if (isGroupOrStatus && !isRetryResend) // Group and Status
+                {
+                    // a status has no group metadata: its audience is the status jid list
+                    GroupMetadataModel? groupData = null;
+                    if (!isStatus)
                     {
-                        var ownForAddressing = isLid && !string.IsNullOrEmpty(meLid) ? meLidUser! : mePnUser;
-                        devices.Add(new DeviceWithJid() { User = ownForAddressing, Device = 0, Server = targetServer, Jid = JidEncode(ownForAddressing, targetServer, 0) });
+                        groupData = await SocketConfig.CachedGroupMetadata(jid, CancellationToken.None);
+                        groupData ??= await GroupMetaData(jid);
                     }
 
-                    if (!(options.AdditionalAttributes != null && options.AdditionalAttributes.TryGetValue("category", out var category) && category == "peer"))
+                    // a copy: the stored map only changes once the send went out
+                    var senderKeyMap = new Dictionary<string, bool>();
+                    if (!isStatus && await Keys.GetOneAsync(SignalKeyTypes.SenderKeyMemory, jid) is { } storedMemory)
                     {
-                        // replace the placeholders with the actual devices of us and the recipient, addressed consistently
-                        devices.Clear();
-                        var senderIdentity = isLid && !string.IsNullOrEmpty(meLid) ? JidEncode(meLidUser!, "lid") : JidEncode(mePnUser, "s.whatsapp.net");
-                        devices.AddRange(await GetUSyncDevices([senderIdentity, jid], true, false));
+                        foreach (var (memoryJid, has) in storedMemory) senderKeyMap[memoryJid] = has;
+                    }
+
+                    var participantsList = groupData?.Participants.Select(x => x.ID).ToList() ?? new List<string>();
+
+                    if (groupData?.EphemeralDuration is > 0)
+                    {
+                        additionalAttributes["expiration"] = groupData.EphemeralDuration.Value.ToString();
+                    }
+
+                    if (isStatus && options.StatusJidList?.Count > 0)
+                    {
+                        participantsList.AddRange(options.StatusJidList);
+                    }
+
+                    if (isGroup)
+                    {
+                        additionalAttributes["addressing_mode"] = !string.IsNullOrEmpty(groupData?.AddressingMode) ? groupData!.AddressingMode! : "lid";
+                    }
+
+                    var additionalDevices = await GetUSyncDevices(participantsList.ToArray(), useUserDevicesCache, false);
+                    devices.AddRange(additionalDevices);
+
+                    var patched = SocketConfig.PatchMessageBeforeSending(message, []);
+                    reportingMessage = patched;
+                    var bytes = EncodeWAMessage(patched);
+
+                    var groupAddressingMode = additionalAttributes.TryGetValue("addressing_mode", out var attrMode) && !string.IsNullOrEmpty(attrMode)
+                        ? attrMode
+                        : !string.IsNullOrEmpty(groupData?.AddressingMode) ? groupData!.AddressingMode! : "lid";
+                    var groupSenderIdentity = groupAddressingMode == "lid" && !string.IsNullOrEmpty(meLid) ? meLid : meId;
+
+                    var encGroup = await Repository.EncryptGroupMessageAsync(destinationJid, groupSenderIdentity, bytes);
+
+                    var senderKeyJids = new List<string>();
+                    // ensure a connection is established with every device
+                    foreach (var item in devices)
+                    {
+                        var deviceJid = DeviceJid(item, isLid);
+                        // hosted devices (and the hosted device id 99) never get a sender key
+                        if (IsHostedLidUser(deviceJid) || IsHostedPnUser(deviceJid) || item.Device == 99) continue;
+                        if (!(senderKeyMap.TryGetValue(deviceJid, out var hasKey) && hasKey))
+                        {
+                            senderKeyJids.Add(deviceJid);
+                        }
+                    }
+
+                    // if there are some participants with whom the session has not been established
+                    // if there are, we re-send the senderkey
+                    if (senderKeyJids.Count > 0)
+                    {
+                        var senderKeyMsg = new Message()
+                        {
+                            SenderKeyDistributionMessage = new Message.Types.SenderKeyDistributionMessage()
+                            {
+                                AxolotlSenderKeyDistributionMessage = encGroup.SenderKeyDistributionMessage.ToByteString(),
+                                GroupId = destinationJid
+                            }
+                        };
+
+                        await AssertSessions(senderKeyJids, false);
+
+                        var result = await CreateParticipantNodesAsync(senderKeyJids.ToArray(), senderKeyMsg, encAttrs);
+                        shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || result.ShouldIncludeDeviceIdentity;
+
+                        participants.AddRange(result.Nodes);
+                        // only the devices that actually got the distribution message
+                        senderKeyMemoryUpdate = result.Nodes.Length > 0
+                            ? result.Nodes.ToDictionary(node => node.attrs["jid"], _ => true)
+                            : null;
+                    }
+
+                    var skmsgNode = new BinaryNode()
+                    {
+                        tag = "enc",
+                        attrs =
+                        {
+                            {"v","2" },
+                            {"type","skmsg" },
+                        },
+                        content = encGroup.CipherText
+                    };
+                    foreach (var attr in encAttrs) skmsgNode.attrs[attr.Key] = attr.Value;
+                    binaryNodeContent.Add(skmsgNode);
+                }
+                else
+                {
+                    // ADDRESSING CONSISTENCY (Baileys): own identity matches the conversation (LID for @lid chats, PN otherwise)
+                    var ownId = isLid && !string.IsNullOrEmpty(meLid) ? meLid : meId;
+                    var ownUser = JidDecode(ownId).User;
+                    var mePnUser = JidDecode(meId).User;
+                    var meLidUser = string.IsNullOrEmpty(meLid) ? null : JidDecode(meLid)?.User;
+
+                    if (!isRetryResend)
+                    {
+                        var targetServer = isLid ? "lid" : "s.whatsapp.net";
+                        devices.Add(new DeviceWithJid() { User = user, Device = 0, Server = targetServer, Jid = JidEncode(user, targetServer, 0) });
+                        if (user != ownUser)
+                        {
+                            var ownForAddressing = isLid && !string.IsNullOrEmpty(meLid) ? meLidUser! : mePnUser;
+                            devices.Add(new DeviceWithJid() { User = ownForAddressing, Device = 0, Server = targetServer, Jid = JidEncode(ownForAddressing, targetServer, 0) });
+                        }
+
+                        if (!(additionalAttributes.TryGetValue("category", out var category) && category == "peer"))
+                        {
+                            // replace the placeholders with the actual devices of us and the recipient, addressed consistently
+                            devices.Clear();
+                            var senderIdentity = isLid && !string.IsNullOrEmpty(meLid) ? JidEncode(meLidUser!, "lid") : JidEncode(mePnUser, "s.whatsapp.net");
+                            devices.AddRange(await GetUSyncDevices([senderIdentity, jid], true, false));
+                        }
+                    }
+
+                    if (!isRetryResend)
+                    {
+                        var allJids = new List<string>();
+                        var meJids = new List<string>();
+                        var otherJids = new List<string>();
+                        foreach (var item in devices)
+                        {
+                            var addJid = DeviceJid(item, isLid);
+                            // skip the exact sending device
+                            if (addJid == meId || (!string.IsNullOrEmpty(meLid) && addJid == meLid)) continue;
+
+                            if (IsOwnDevice(addJid))
+                            {
+                                meJids.Add(addJid);
+                            }
+                            else
+                            {
+                                otherJids.Add(addJid);
+                            }
+                            allJids.Add(addJid);
+                        }
+
+                        reportingMessage = SocketConfig.PatchMessageBeforeSending(message, [jid]);
+
+                        await AssertSessions(allJids, false);
+
+                        // own devices get the device sent message, also when one is classified with the others
+                        var meNode = await CreateParticipantNodesAsync(meJids.ToArray(), meMsg, encAttrs);
+                        var otherNode = await CreateParticipantNodesAsync(otherJids.ToArray(), message, encAttrs, meMsg);
+
+                        participants.AddRange(meNode.Nodes);
+                        participants.AddRange(otherNode.Nodes);
+                        shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || meNode.ShouldIncludeDeviceIdentity || otherNode.ShouldIncludeDeviceIdentity;
                     }
                 }
 
-                List<string> allJids = new List<string>();
-                List<string> meJids = new List<string>();
-                List<string> otherJids = new List<string>();
-                foreach (var item in devices)
+                if (isRetryResend)
                 {
-                    var addJid = DeviceJid(item, isLid);
-                    // skip the exact sending device
-                    if (addJid == meId || (!string.IsNullOrEmpty(meLid) && addJid == meLid)) continue;
+                    // a single device asked for this message again: it gets one <enc> (group and status resends carry our sender key as a pairwise message)
+                    var participantJid = options.Participant.Jid;
+                    var isMe = IsOwnDevice(participantJid);
 
-                    var isMe = item.User == mePnUser || item.User == meLidUser;
-                    if (isMe)
+                    var messageToSend = message;
+                    if (isGroupOrStatus)
                     {
-                        meJids.Add(addJid);
+                        string? groupSenderIdentity = null;
+                        if (!string.IsNullOrEmpty(meLid) && await Repository.HasSenderKeyAsync(destinationJid, meLid))
+                        {
+                            groupSenderIdentity = meLid;
+                        }
+                        else if (await Repository.HasSenderKeyAsync(destinationJid, meId))
+                        {
+                            groupSenderIdentity = meId;
+                        }
+
+                        if (groupSenderIdentity != null)
+                        {
+                            try
+                            {
+                                var skdm = await Repository.GetSenderKeyDistributionMessageAsync(destinationJid, groupSenderIdentity);
+                                messageToSend = message.Clone();
+                                messageToSend.SenderKeyDistributionMessage = new Message.Types.SenderKeyDistributionMessage
+                                {
+                                    GroupId = destinationJid,
+                                    AxolotlSenderKeyDistributionMessage = skdm.ToByteString(),
+                                };
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                Logger.Warn(new { ex.Message, jid = destinationJid }, "failed to build SKDM for retry, sending without it");
+                            }
+                        }
                     }
-                    else
-                    {
-                        otherJids.Add(addJid);
-                    }
-                    allJids.Add(addJid);
+
+                    var encodedMessageToSend = isMe
+                        ? EncodeWAMessage(new Message
+                        {
+                            DeviceSentMessage = new Message.Types.DeviceSentMessage { DestinationJid = destinationJid, Message = messageToSend }
+                        })
+                        : EncodeWAMessage(messageToSend);
+
+                    var enc = await Repository.EncryptMessageAsync(participantJid, encodedMessageToSend);
+                    binaryNodeContent.Add(MessageStanzaUtil.BuildRetryEncNode(enc.Type, enc.CipherText, options.Participant.Count, encAttrs));
                 }
-
-                if (options.Participant == null)
-                {
-                    reportingMessage = SocketConfig.PatchMessageBeforeSending(message, [jid]);
-                }
-
-                await AssertSessions(allJids, false);
-
-                Dictionary<string, string> mediaTypeAttr = new Dictionary<string, string>()
-                {
-                    {"mediatype",mediaType }
-                };
-
-
-                //TODO Add Media Type
-                var meNode = await CreateParticipantNodesAsync(meJids.ToArray(), meMsg, mediaType != null ? mediaTypeAttr : null);
-                var otherNode = await CreateParticipantNodesAsync(otherJids.ToArray(), message, mediaType != null ? mediaTypeAttr : null);
-
-                participants.AddRange(meNode.Nodes);
-                participants.AddRange(otherNode.Nodes);
-                shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || meNode.ShouldIncludeDeviceIdentity || otherNode.ShouldIncludeDeviceIdentity;
-
             }
 
             if (participants.Count > 0)
             {
-                if (IsPeerCategory(options))
+                if (IsPeerCategory(additionalAttributes))
                 {
                     // peer messages carry the single <enc> node directly instead of a participants list
                     var peerNode = PeerEncNode(participants);
@@ -773,28 +873,26 @@ namespace BaileysCSharp.Core.Socket
                 }
             };
 
-            if (options.AdditionalAttributes != null)
+            foreach (var item in additionalAttributes)
             {
-                foreach (var item in options.AdditionalAttributes)
-                {
-                    stanza.attrs.Add(item.Key, item.Value);
-                }
+                stanza.attrs[item.Key] = item.Value;
             }
 
             // if the participant to send to is explicitly specified (generally retry recp)
             // ensure the message is only sent to that person
             // if a retry receipt is sent to everyone -- it'll fail decryption for everyone else who received the msg
-            if (options.Participant != null)
+            if (isRetryResend)
             {
                 if (IsJidGroup(destinationJid))
                 {
                     stanza.attrs["to"] = destinationJid;
                     stanza.attrs["participant"] = options.Participant.Jid;
                 }
-                else if (AreJidsSameUser(options.Participant.Jid, meId))
+                else if (IsOwnDevice(options.Participant.Jid))
                 {
+                    // our other devices learn the chat from recipient, whether they are addressed by PN or LID
                     stanza.attrs["to"] = options.Participant.Jid;
-                    stanza.attrs["participant"] = destinationJid;
+                    stanza.attrs["recipient"] = destinationJid;
                 }
                 else
                 {
@@ -819,7 +917,7 @@ namespace BaileysCSharp.Core.Socket
             AttachReportingToken(binaryNodeContent, reportingMessage, options, destinationJid, isNewsletter, isRetryResend);
 
             // WA Web never attaches tctoken to peer (AppStateSync) messages: the server rejects with 479
-            var isPeerMessage = options.AdditionalAttributes != null && options.AdditionalAttributes.TryGetValue("category", out var messageCategory) && messageCategory == "peer";
+            var isPeerMessage = IsPeerCategory(additionalAttributes);
             var is1on1Send = !isGroup && !isRetryResend && !isStatus && !isNewsletter && !isPeerMessage;
 
             // resolve the destination to its LID for tctoken storage (matches the Signal session key pattern); expired tokens count as missing
@@ -842,23 +940,42 @@ namespace BaileysCSharp.Core.Socket
 
             stanza.content = binaryNodeContent.ToArray();
 
-            //TODO: Button Type
-
-            Logger.Debug(new { msgId = options.MessageID }, $"sending message to ${participants.Count} devices");
+            Logger.Debug(new { msgId = options.MessageID }, $"sending message to {participants.Count} devices");
 
             await SendNodeAsync(stanza).ConfigureAwait(false);
 
+            // mark devices as holding the sender key only after the distribution was sent
+            if (senderKeyMemoryUpdate != null)
+            {
+                try
+                {
+                    await Keys.TransactionAsync(async () =>
+                    {
+                        var current = await Keys.GetOneAsync(SignalKeyTypes.SenderKeyMemory, jid).ConfigureAwait(false);
+                        var merged = new SenderKeyMemory();
+                        if (current != null) foreach (var (memoryJid, has) in current) merged[memoryJid] = has;
+                        foreach (var (memoryJid, has) in senderKeyMemoryUpdate) merged[memoryJid] = has;
+                        await Keys.SetOneAsync(SignalKeyTypes.SenderKeyMemory, jid, merged).ConfigureAwait(false);
+                    }, "sender-key-memory:" + jid).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Warn(new { msgId = options.MessageID, ex.Message }, "message sent but sender-key delivery markers could not be saved");
+                }
+            }
+
             // fire-and-forget: issue our token to the contact AFTER the send (WA Web skips protocol messages and PSA / bot contacts)
             var isProtocolMsg = NormalizeMessageContent(message)?.ProtocolMessage != null;
-            var isBotOrPsa = destinationJid == TcTokenUtils.PsaWid || TcTokenUtils.IsJidBot(destinationJid) || TcTokenUtils.IsJidMetaAI(destinationJid);
-            if (is1on1Send && !isProtocolMsg && !isBotOrPsa
+            // Baileys issueTcTokenIfNeeded: only regular users (not PSA, bots or Meta AI) get our token
+            var isRegularUser = TcTokenUtils.IsRegularUser(JidNormalizedUser(destinationJid));
+            if (is1on1Send && !isProtocolMsg && isRegularUser
                 && TcTokenUtils.ShouldSendNewTcToken(existingTokenEntry?.SenderTimestamp, SocketConfig.TimeProvider))
             {
                 StartTcTokenIssuance(destinationJid, tcTokenJid);
             }
 
             // Baileys: cache the sent message so a retry receipt can be answered without getMessage (not for single-device resends)
-            if (SocketConfig.EnableRecentMessageCache && options.Participant == null)
+            if (SocketConfig.EnableRecentMessageCache && !isRetryResend)
             {
                 RetryManager.AddRecentMessage(destinationJid, options.MessageID, message);
             }
@@ -867,8 +984,8 @@ namespace BaileysCSharp.Core.Socket
             return options.MessageID;
         }
 
-        private static bool IsPeerCategory(IMessageRelayOptions options)
-            => options.AdditionalAttributes != null && options.AdditionalAttributes.TryGetValue("category", out var category) && category == "peer";
+        private static bool IsPeerCategory(IReadOnlyDictionary<string, string>? attributes)
+            => attributes != null && attributes.TryGetValue("category", out var category) && category == "peer";
 
         /// <summary>Baileys: <c>participants[0]?.content?.[0]</c>, the encrypted payload of the first participant.</summary>
         internal static BinaryNode? PeerEncNode(IReadOnlyList<BinaryNode> participants)
@@ -982,16 +1099,16 @@ namespace BaileysCSharp.Core.Socket
                     var result = await IssuePrivacyTokens([issueJid], issueTimestamp).ConfigureAwait(false);
                     await TcTokenUtils.StoreTcTokensFromIqResultAsync(result, tcTokenJid, Keys, GetLidForPn).ConfigureAwait(false);
 
-                    var current = await Keys.GetOneAsync(SignalKeyTypes.TcToken, tcTokenJid).ConfigureAwait(false);
-                    var write = new SignalDataSet();
-                    write.Set(SignalKeyTypes.TcToken, tcTokenJid, new TcTokenEntry
+                    // the entry read-modify-write and the index merge are one atomic step (Baileys commitTcTokenWithIndex)
+                    await TcTokenUtils.CommitTcTokenWithIndexAsync(Keys, [tcTokenJid], new Dictionary<string, Func<TcTokenEntry?, TcTokenEntry?>>
                     {
-                        Token = current?.Token ?? [],
-                        Timestamp = current?.Timestamp,
-                        SenderTimestamp = issueTimestamp,
-                    });
-                    await TcTokenUtils.AddMergedIndexAsync(Keys, write, [tcTokenJid]).ConfigureAwait(false);
-                    await Keys.SetAsync(write).ConfigureAwait(false);
+                        [tcTokenJid] = current => new TcTokenEntry
+                        {
+                            Token = current?.Token ?? [],
+                            Timestamp = current?.Timestamp,
+                            SenderTimestamp = issueTimestamp,
+                        },
+                    }).ConfigureAwait(false);
                     TcTokens.Track(tcTokenJid);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1005,53 +1122,106 @@ namespace BaileysCSharp.Core.Socket
             });
         }
 
-        public async Task<ParticipantNode> CreateParticipantNodesAsync(string[] jids, Message message, Dictionary<string, string>? attrs)
-        {
-            ParticipantNode result = new ParticipantNode();
-            var patched = SocketConfig.PatchMessageBeforeSending(message, jids);
-            var bytes = EncodeWAMessage(patched);//.ToByteArray();
+        /// <summary>
+        /// Baileys <c>isOwnDevice</c>: whether <paramref name="deviceJid"/> is one of our devices. <c>areJidsSameUser</c> compares only the user
+        /// part and a PN can share its digits with our LID, so a LID device is matched against our LID and every other device against our PN.
+        /// </summary>
+        internal static bool IsOwnDevice(string? deviceJid, string? meId, string? meLid)
+            => !string.IsNullOrEmpty(deviceJid) && (IsLidUser(deviceJid) || IsHostedLidUser(deviceJid)
+                ? !string.IsNullOrEmpty(meLid) && AreJidsSameUser(deviceJid, meLid)
+                : AreJidsSameUser(deviceJid, meId));
 
-            result.ShouldIncludeDeviceIdentity = false;
-            List<BinaryNode> nodes = new List<BinaryNode>();
+        private bool IsOwnDevice(string? deviceJid) => IsOwnDevice(deviceJid, Creds.Me?.ID, Creds.Me?.LID);
+
+        /// <summary>
+        /// Baileys <c>createParticipantNodes</c>: one <c>&lt;to&gt;&lt;enc/&gt;&lt;/to&gt;</c> per recipient. A recipient that cannot be encrypted for is
+        /// logged and skipped (reported in <see cref="ParticipantNode.Failures"/>); only when every recipient fails the send fails (500).
+        /// Own devices other than the sending one get <paramref name="dsmMessage"/> instead of <paramref name="message"/> when it is given.
+        /// </summary>
+        public async Task<ParticipantNode> CreateParticipantNodesAsync(string[] jids, Message message, Dictionary<string, string>? attrs, Message? dsmMessage = null)
+        {
+            var result = new ParticipantNode { Nodes = [] };
+            var patched = SocketConfig.PatchMessageBeforeSending(message, jids);
+            var bytes = EncodeWAMessage(patched);
+            var dsmBytes = dsmMessage != null ? EncodeWAMessage(dsmMessage) : null;
+            var meId = Creds.Me?.ID;
+            var meLid = Creds.Me?.LID;
+
+            var nodes = new List<BinaryNode>();
+            var failures = new List<(string Jid, Exception Cause)>();
 
             foreach (var jid in jids)
             {
-                var enc = await Repository.EncryptMessageAsync(jid, bytes);
-                if (enc.Type == "pkmsg")
+                if (string.IsNullOrEmpty(jid)) continue;
+                try
                 {
-                    result.ShouldIncludeDeviceIdentity = true;
-                }
-                var encNode = new BinaryNode()
-                {
-                    tag = "enc",
-                    attrs =
-                            {
-                                {"v","2" },
-                                {"type",enc.Type },
-                            },
-                    content = enc.CipherText
-                };
-                if (attrs != null)
-                {
-                    foreach (var attr in attrs)
+                    var toEncrypt = bytes;
+                    if (dsmBytes != null)
                     {
-                        encNode.attrs[attr.Key] = attr.Value;
+                        var isExactSenderDevice = jid == meId || (!string.IsNullOrEmpty(meLid) && jid == meLid);
+                        if (IsOwnDevice(jid) && !isExactSenderDevice)
+                        {
+                            toEncrypt = dsmBytes;
+                            Logger.Debug(new { jid }, "Using DSM for own device");
+                        }
                     }
-                }
-                var node = new BinaryNode()
-                {
-                    tag = "to",
-                    attrs = { { "jid", jid } },
-                    content = new BinaryNode[]
+
+                    var enc = await Repository.EncryptMessageAsync(jid, toEncrypt).ConfigureAwait(false);
+                    if (enc.Type == "pkmsg")
                     {
-                        encNode
+                        result.ShouldIncludeDeviceIdentity = true;
                     }
-                };
-                nodes.Add(node);
+
+                    var encNode = new BinaryNode()
+                    {
+                        tag = "enc",
+                        attrs =
+                        {
+                            {"v","2" },
+                            {"type",enc.Type },
+                        },
+                        content = enc.CipherText
+                    };
+                    if (attrs != null)
+                    {
+                        foreach (var attr in attrs)
+                        {
+                            encNode.attrs[attr.Key] = attr.Value;
+                        }
+                    }
+
+                    nodes.Add(new BinaryNode()
+                    {
+                        tag = "to",
+                        attrs = { { "jid", jid } },
+                        content = new BinaryNode[] { encNode }
+                    });
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    failures.Add((jid, ex));
+                    Logger.Error(new { jid, ex.Message }, "Failed to encrypt for recipient");
+                }
+            }
+
+            if (nodes.Count == 0 && failures.Count > 0)
+            {
+                // every recipient failed: say which causes, so the log shows why instead of only the generic text
+                throw new Boom("All encryptions failed", new BoomData((int)System.Net.HttpStatusCode.InternalServerError, new Dictionary<string, string>
+                {
+                    ["failed"] = string.Join(", ", failures.Select(f => $"{f.Jid}: {f.Cause.Message}")),
+                    ["firstCause"] = failures[0].Cause.Message,
+                }));
+            }
+
+            if (failures.Count > 0)
+            {
+                Logger.Warn(new { succeededCount = nodes.Count, failedCount = failures.Count, failed = failures.Select(f => new { f.Jid, error = f.Cause.Message }) },
+                    "createParticipantNodes: partial encryption failure");
             }
 
             result.Nodes = nodes.ToArray();
-
+            result.Failures = failures;
             return result;
         }
 

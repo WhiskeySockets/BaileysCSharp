@@ -1133,7 +1133,7 @@ namespace BaileysCSharp.Core.Socket
 
             if (JidUtils.IsJidGroup(remoteJid))
             {
-                await Keys.SetOneAsync(SignalKeyTypes.SenderKeyMemory, remoteJid, null).ConfigureAwait(false);
+                await ResetGroupSenderKeyMemory(remoteJid).ConfigureAwait(false);
             }
             Logger.Debug(new { participant, sendToAll, shouldRecreateSession, recreateReason, injectedFromBundle }, "prepared session for retry resend");
 
@@ -1522,6 +1522,24 @@ namespace BaileysCSharp.Core.Socket
         }
 
         #endregion
+
+        /// <summary>
+        /// Baileys <c>downloadMediaMessage</c> with a reupload context: when the download fails with 404 or 410 (the media expired on the CDN) the
+        /// phone is asked to re-upload it (<see cref="UpdateMediaMessage"/>) and the download is tried once more.
+        /// </summary>
+        public async Task<MediaDownload> DownloadMediaMessage(WebMessageInfo message, CancellationToken ct = default)
+        {
+            try
+            {
+                return await DownloadMediaMessage(message.Message).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (MediaMessageUtil.IsReuploadRequired(ex))
+            {
+                Logger.Info(new { key = message.Key }, "sending reupload media request...");
+                message = await UpdateMediaMessage(message, ct).ConfigureAwait(false);
+                return await DownloadMediaMessage(message.Message).ConfigureAwait(false);
+            }
+        }
 
         public async Task<MediaDownload> DownloadMediaMessage(Message message)
         {

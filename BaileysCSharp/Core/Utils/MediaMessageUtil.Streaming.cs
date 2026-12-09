@@ -18,19 +18,29 @@ namespace BaileysCSharp.Core.Utils
     {
         private const int StreamBufferSize = 64 * 1024;
 
-        // one shared client: a new HttpClient per call exhausts sockets (TIME_WAIT) under load
-        private static readonly HttpClient SharedHttpClient = new HttpClient
+        /// <summary>Baileys <c>DEFAULT_UPLOAD_IDLE_TIMEOUT_MS</c>: an upload with no network activity for this long is abandoned and the next host is tried.</summary>
+        public const int DefaultUploadIdleTimeoutMs = 60_000;
+
+        // one shared client: a new HttpClient per call exhausts sockets (TIME_WAIT) under load. It does not follow redirects itself:
+        // SendMediaRequestAsync checks every redirect target
+        private static readonly HttpClient SharedHttpClient = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
         {
             Timeout = TimeSpan.FromSeconds(60),
         };
 
-        // uploads of large files must not be cut by a blanket timeout; the per-upload timeout (MediaUploadOptions.TimeOutMs) applies instead
+        // plain GETs of caller-chosen urls (product images): redirects are followed
+        private static readonly HttpClient GeneralHttpClient = new HttpClient
+        {
+            Timeout = TimeSpan.FromSeconds(60),
+        };
+
+        // uploads of large files must not be cut by a blanket timeout; an idle timeout (MediaUploadOptions.TimeOutMs) applies instead
         private static readonly HttpClient UploadHttpClient = new HttpClient
         {
             Timeout = Timeout.InfiniteTimeSpan,
         };
 
-        internal static HttpClient HttpClient => SharedHttpClient;
+        internal static HttpClient HttpClient => GeneralHttpClient;
 
         // ------------------------------------------------------------------------------------------------ download
 
@@ -59,6 +69,56 @@ namespace BaileysCSharp.Core.Utils
             => DownloadEncryptedContentAsync(GetUrlFromDirectPath(blob.DirectPath, options.Host ?? DEF_HOST), GetMediaKeys(blob.MediaKey.ToByteArray(), type), options, output,
                 blob.FileEncSha256?.ToByteArray(), stageOutput: true, ct: ct);
 
+        /// <summary>Baileys <c>MAX_MEDIA_REDIRECTS</c>.</summary>
+        internal const int MaxMediaRedirects = 5;
+
+        /// <summary>
+        /// Baileys <c>downloadEncryptedContent</c> redirect rule: a redirect must stay on the host of the download or go to a WhatsApp media
+        /// host (https, default port, no credentials), so it cannot take the download somewhere the URL check refused.
+        /// </summary>
+        internal static bool IsAllowedMediaRedirect(Uri next, string initialAuthority)
+            => next.Scheme == Uri.UriSchemeHttps
+               && string.IsNullOrEmpty(next.UserInfo)
+               && (string.Equals(next.Authority, initialAuthority, StringComparison.OrdinalIgnoreCase)
+                   || (next.IsDefaultPort && IsWhatsAppMediaHost(next.Host)));
+
+        /// <summary>
+        /// GET of a media URL with manual redirects (Baileys <c>getHttpStream</c> with <c>isAllowedRedirect</c>): at most <see cref="MaxMediaRedirects"/>,
+        /// each to an allowed target, otherwise a <see cref="Boom"/> 400. The client must not follow redirects itself.
+        /// </summary>
+        internal static async Task<HttpResponseMessage> SendMediaRequestAsync(HttpClient client, string url, string? range, CancellationToken ct)
+        {
+            var current = new Uri(url);
+            var initialAuthority = current.Authority;
+            for (var redirects = 0; ; redirects++)
+            {
+                var request = new HttpRequestMessage(HttpMethod.Get, current);
+                request.Headers.TryAddWithoutValidation("Origin", Constants.DEFAULT_ORIGIN);
+                if (range != null)
+                {
+                    request.Headers.TryAddWithoutValidation("Range", range);
+                }
+
+                var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                var location = response.Headers.Location;
+                // only the redirect statuses; a 304 with a Location is not a redirect
+                if (response.StatusCode is not (HttpStatusCode.MovedPermanently or HttpStatusCode.Found or HttpStatusCode.SeeOther
+                        or HttpStatusCode.TemporaryRedirect or HttpStatusCode.PermanentRedirect) || location == null)
+                {
+                    return response;
+                }
+
+                response.Dispose();
+                var next = new Uri(current, location);
+                if (redirects >= MaxMediaRedirects || !IsAllowedMediaRedirect(next, initialAuthority))
+                {
+                    throw new Boom("Media redirect is not allowed", new BoomData(400, new Dictionary<string, string> { ["url"] = next.Authority }));
+                }
+
+                current = next;
+            }
+        }
+
         /// <summary>Baileys <c>downloadEncryptedContent</c>, including the <c>Range</c> request for start/end byte downloads.</summary>
         internal static async Task DownloadEncryptedContentAsync(string downloadUrl, MediaDecryptionKeyInfo keys, MediaDownloadOptions options, Stream output,
             byte[]? fileEncSha256 = null, bool stageOutput = true, HttpClient? client = null, CancellationToken ct = default)
@@ -75,20 +135,18 @@ namespace BaileysCSharp.Core.Utils
 
             var endChunk = options.EndByte > 0 ? ToSmallestChunkSize(options.EndByte) + AES_CHUNK_SIZE : 0;
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, downloadUrl);
-            request.Headers.TryAddWithoutValidation("Origin", Constants.DEFAULT_ORIGIN);
+            string? range = null;
             if (startChunk > 0 || endChunk > 0)
             {
-                var range = $"bytes={startChunk}-";
+                range = $"bytes={startChunk}-";
                 if (endChunk > 0)
                 {
                     range = $"{range}{endChunk}";
                 }
-                request.Headers.TryAddWithoutValidation("Range", range);
             }
 
-            using var response = await (client ?? SharedHttpClient).SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
-            response.EnsureSuccessStatusCode();
+            using var response = await SendMediaRequestAsync(client ?? SharedHttpClient, downloadUrl, range, ct).ConfigureAwait(false);
+            response.EnsureSuccessStatusCode(); // an HttpRequestException carries the status (404 / 410 mean the media must be re-uploaded)
             await using var body = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
 
             // the MAC and the file hash only cover the complete file: a ranged download cannot be verified
@@ -433,14 +491,17 @@ namespace BaileysCSharp.Core.Utils
                         throw new Boom($"Body too large for {host.HostName}");
                     }
 
-                    using var cts = options.TimeOutMs is > 0
-                        ? new CancellationTokenSource(TimeSpan.FromMilliseconds(options.TimeOutMs.Value))
-                        : new CancellationTokenSource();
-                    using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = new RewindingStreamContent(stream) };
+                    // an idle timeout: it restarts whenever bytes move, so it ends an upload to a host that went silent but not a large
+                    // upload that is still going (Baileys DEFAULT_UPLOAD_IDLE_TIMEOUT_MS). Without it a stalled host kept the send pending
+                    // forever and the next host was never tried.
+                    var idleTimeout = TimeSpan.FromMilliseconds(options.TimeOutMs is > 0 ? options.TimeOutMs.Value : DefaultUploadIdleTimeoutMs);
+                    using var cts = new CancellationTokenSource(idleTimeout);
+                    using var request = new HttpRequestMessage(HttpMethod.Post, url) { Content = new RewindingStreamContent(stream, () => cts.CancelAfter(idleTimeout)) };
                     request.Headers.TryAddWithoutValidation("Origin", Constants.DEFAULT_ORIGIN);
                     request.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
 
                     using var response = await http.SendAsync(request, cts.Token).ConfigureAwait(false);
+                    cts.CancelAfter(idleTimeout);
                     var json = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
 
                     MediaUploadResult? result = null;
@@ -471,20 +532,42 @@ namespace BaileysCSharp.Core.Utils
             throw new Boom("Media upload failed on all hosts", new BoomData(500));
         }
 
-        /// <summary>Request body that streams a seekable stream from its current position on every send and leaves the stream open.</summary>
+        /// <summary>
+        /// Request body that streams a seekable stream from its start on every send and leaves the stream open. The copy honours the request's
+        /// cancellation (an abandoned upload stops reading the file) and reports every written chunk through <c>onProgress</c> (the idle timeout).
+        /// </summary>
         private sealed class RewindingStreamContent : HttpContent
         {
             private readonly Stream stream;
+            private readonly Action? onProgress;
 
-            public RewindingStreamContent(Stream stream)
+            public RewindingStreamContent(Stream stream, Action? onProgress = null)
             {
                 this.stream = stream;
+                this.onProgress = onProgress;
             }
 
-            protected override async Task SerializeToStreamAsync(Stream target, TransportContext? context)
+            protected override Task SerializeToStreamAsync(Stream target, TransportContext? context)
+                => SerializeToStreamAsync(target, context, CancellationToken.None);
+
+            protected override async Task SerializeToStreamAsync(Stream target, TransportContext? context, CancellationToken cancellationToken)
             {
                 if (stream.CanSeek) stream.Position = 0;
-                await stream.CopyToAsync(target, StreamBufferSize).ConfigureAwait(false);
+                var buffer = System.Buffers.ArrayPool<byte>.Shared.Rent(StreamBufferSize);
+                try
+                {
+                    int read;
+                    while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken).ConfigureAwait(false)) > 0)
+                    {
+                        await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+                        try { onProgress?.Invoke(); }
+                        catch (ObjectDisposedException) { /* the attempt is over */ }
+                    }
+                }
+                finally
+                {
+                    System.Buffers.ArrayPool<byte>.Shared.Return(buffer);
+                }
             }
 
             protected override bool TryComputeLength(out long length)

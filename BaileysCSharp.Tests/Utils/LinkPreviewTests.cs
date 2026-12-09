@@ -40,6 +40,11 @@ namespace BaileysCSharp.Tests.Utils
             }
         }
 
+        // the address check needs no real DNS: every name resolves to a public address
+        private static readonly Func<string, CancellationToken, Task<IPAddress[]>> FakeDns = (_, _) => Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") });
+
+        private static LinkPreviewOptions Public() => new() { ResolveHost = FakeDns };
+
         private static HttpResponseMessage Html(string html, string contentType = "text/html; charset=utf-8")
             => new(HttpStatusCode.OK) { Content = new ByteArrayContent(Encoding.UTF8.GetBytes(html)) { Headers = { { "Content-Type", contentType } } } };
 
@@ -107,7 +112,7 @@ namespace BaileysCSharp.Tests.Utils
         public async Task GetUrlInfo_FetchesThePageAndBuildsAScaledJpegThumbnail()
         {
             var handler = new FakeHandler(r => r.RequestUri!.AbsolutePath == "/img/cover.png" ? Image(Png(600, 300)) : Html(Page));
-            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/post", new LinkPreviewOptions { ThumbnailWidth = 192 }, new HttpClient(handler));
+            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/post", new LinkPreviewOptions { ResolveHost = FakeDns, ThumbnailWidth = 192 }, new HttpClient(handler));
 
             Assert.That(info, Is.Not.Null);
             Assert.That(info!.MatchedText, Is.EqualTo("https://example.com/post"));
@@ -124,17 +129,17 @@ namespace BaileysCSharp.Tests.Utils
         [Test]
         public async Task GetUrlInfo_NotHtml_NoTitle_OrHttpError_GivesNoPreview()
         {
-            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/a.png", null, new HttpClient(new FakeHandler(_ => Image(Png(2, 2))))), Is.Null);
-            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", null, new HttpClient(new FakeHandler(_ => Html("<html><head></head></html>")))), Is.Null);
-            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", null, new HttpClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)))), Is.Null);
-            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", null, new HttpClient(new FakeHandler(_ => throw new HttpRequestException("dns")))), Is.Null);
+            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/a.png", Public(), new HttpClient(new FakeHandler(_ => Image(Png(2, 2))))), Is.Null);
+            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", Public(), new HttpClient(new FakeHandler(_ => Html("<html><head></head></html>")))), Is.Null);
+            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", Public(), new HttpClient(new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.NotFound)))), Is.Null);
+            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", Public(), new HttpClient(new FakeHandler(_ => throw new HttpRequestException("dns")))), Is.Null);
         }
 
         [Test]
         public async Task GetUrlInfo_UnreachableImage_KeepsThePreviewWithoutThumbnail()
         {
             var handler = new FakeHandler(r => r.RequestUri!.AbsolutePath == "/img/cover.png" ? new HttpResponseMessage(HttpStatusCode.Forbidden) : Html(Page));
-            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/post", null, new HttpClient(handler));
+            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/post", Public(), new HttpClient(handler));
 
             Assert.That(info!.Title, Is.Not.Null);
             Assert.That(info.JpegThumbnail, Is.Null);
@@ -145,7 +150,7 @@ namespace BaileysCSharp.Tests.Utils
         {
             var handler = new HangingHandler();
             var started = DateTime.UtcNow;
-            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", new LinkPreviewOptions { FetchTimeoutMs = 200 }, new HttpClient(handler));
+            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", new LinkPreviewOptions { ResolveHost = FakeDns, FetchTimeoutMs = 200 }, new HttpClient(handler));
 
             Assert.That(info, Is.Null);
             Assert.That(DateTime.UtcNow - started, Is.LessThan(TimeSpan.FromSeconds(5)));
@@ -166,12 +171,12 @@ namespace BaileysCSharp.Tests.Utils
             var sameHost = new FakeHandler(r => r.RequestUri!.Host == "example.com"
                 ? new HttpResponseMessage(HttpStatusCode.MovedPermanently) { Headers = { Location = new Uri("https://www.example.com/final") } }
                 : Html("<html><head><title>Final</title></head></html>"));
-            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/start", null, new HttpClient(sameHost));
+            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/start", Public(), new HttpClient(sameHost));
             Assert.That(info!.Title, Is.EqualTo("Final"));
             Assert.That(info.CanonicalUrl, Is.EqualTo("https://www.example.com/final"));
 
             var otherHost = new FakeHandler(_ => new HttpResponseMessage(HttpStatusCode.Found) { Headers = { Location = new Uri("https://evil.test/x") } });
-            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/start", null, new HttpClient(otherHost)), Is.Null);
+            Assert.That(await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/start", Public(), new HttpClient(otherHost)), Is.Null);
             Assert.That(otherHost.Requests, Has.Count.EqualTo(1));
         }
 
@@ -179,7 +184,7 @@ namespace BaileysCSharp.Tests.Utils
         public async Task GetUrlInfo_ReadsOnlyUpToTheHtmlSizeCap()
         {
             var big = "<html><head><title>Big</title></head><body>" + new string('x', 200_000) + "</body></html>";
-            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", new LinkPreviewOptions { MaxHtmlBytes = 1024 }, new HttpClient(new FakeHandler(_ => Html(big))));
+            var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/", new LinkPreviewOptions { ResolveHost = FakeDns, MaxHtmlBytes = 1024 }, new HttpClient(new FakeHandler(_ => Html(big))));
             Assert.That(info!.Title, Is.EqualTo("Big"));
         }
 
@@ -192,6 +197,7 @@ namespace BaileysCSharp.Tests.Utils
             long uploadedLength = 0;
             var options = new LinkPreviewOptions
             {
+                ResolveHost = FakeDns,
                 ThumbnailWidth = 100,
                 UploadImage = async (stream, o) =>
                 {
@@ -221,7 +227,7 @@ namespace BaileysCSharp.Tests.Utils
         public async Task GetUrlInfo_HighQualityUploadFailure_KeepsTheLowQualityPreview()
         {
             var handler = new FakeHandler(r => r.RequestUri!.AbsolutePath == "/img/cover.png" ? Image(Png(50, 50)) : Html(Page));
-            var options = new LinkPreviewOptions { UploadImage = (_, _) => throw new InvalidOperationException("upload down") };
+            var options = new LinkPreviewOptions { ResolveHost = FakeDns, UploadImage = (_, _) => throw new InvalidOperationException("upload down") };
 
             var info = await LinkPreviewUtil.GetUrlInfoAsync("https://example.com/post", options, new HttpClient(handler));
 

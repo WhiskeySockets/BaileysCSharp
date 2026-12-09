@@ -18,5 +18,8 @@ namespace BaileysCSharp.Core.Types.Messages
     {
         public BinaryNode[] Nodes { get; set; }
         public bool ShouldIncludeDeviceIdentity { get; set; }
+
+        /// <summary>Recipients that could not be encrypted for and got no node (Baileys <c>failures</c>); empty when every recipient succeeded.</summary>
+        public IReadOnlyList<(string Jid, Exception Cause)> Failures { get; set; } = [];
     }
 }

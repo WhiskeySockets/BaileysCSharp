@@ -1,8 +1,10 @@
+using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Types.Media;
 using BaileysCSharp.Core.Types.Sending;
 using Proto;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -29,11 +31,15 @@ namespace BaileysCSharp.Core.Utils
         private static readonly Regex ScriptStyleRegex = new(@"<(script|style)\b[^>]*>.*?</\1\s*>", RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Singleline);
         private static readonly Regex HeadEndRegex = new(@"</head\s*>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
-        // one shared client; redirects are followed by hand (same host only, like Baileys) and each fetch has its own timeout
-        private static readonly HttpClient SharedClient = new(new HttpClientHandler
+        // one shared client; redirects are followed by hand (same host only, like Baileys) and each fetch has its own timeout. Every connection goes
+        // to a public address only (checked when the socket connects). No system proxy: it would be the connect target, which is not public.
+        // Decoding happens when a body is read, and only 2xx bodies are read (redirect and error bodies are dropped undecoded).
+        private static readonly HttpClient SharedClient = new(new SocketsHttpHandler
         {
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.All,
+            UseProxy = false,
+            ConnectCallback = ConnectToPublicAddressAsync,
         })
         { Timeout = Timeout.InfiniteTimeSpan };
 
@@ -174,6 +180,123 @@ namespace BaileysCSharp.Core.Utils
             return null;
         }
 
+        // ------------------------------------------------------------------------------------------ address check (SSRF)
+
+        private static readonly (IPAddress Network, int Prefix)[] NonPublicRanges =
+        [
+            // IPv4: unspecified, private, CGNAT, loopback, link-local, documentation, benchmarking, multicast, reserved
+            (IPAddress.Parse("0.0.0.0"), 8), (IPAddress.Parse("10.0.0.0"), 8), (IPAddress.Parse("100.64.0.0"), 10), (IPAddress.Parse("127.0.0.0"), 8),
+            (IPAddress.Parse("169.254.0.0"), 16), (IPAddress.Parse("172.16.0.0"), 12), (IPAddress.Parse("192.0.0.0"), 24), (IPAddress.Parse("192.0.2.0"), 24),
+            (IPAddress.Parse("192.168.0.0"), 16), (IPAddress.Parse("198.18.0.0"), 15), (IPAddress.Parse("198.51.100.0"), 24), (IPAddress.Parse("203.0.113.0"), 24),
+            (IPAddress.Parse("224.0.0.0"), 4), (IPAddress.Parse("240.0.0.0"), 4),
+            // IPv6: unspecified, loopback and IPv4-compatible (::a.b.c.d)
+            (IPAddress.Parse("::"), 96),
+            // IPv4-translated (SIIT)
+            (IPAddress.Parse("::ffff:0:0:0"), 96),
+            // NAT64 well-known and local-use prefixes, discard, documentation, 6to4, unique local, link-local, deprecated site-local, multicast
+            (IPAddress.Parse("64:ff9b::"), 96), (IPAddress.Parse("64:ff9b:1::"), 48), (IPAddress.Parse("100::"), 64), (IPAddress.Parse("2001:db8::"), 32),
+            (IPAddress.Parse("3fff::"), 20), (IPAddress.Parse("2002::"), 16), (IPAddress.Parse("fc00::"), 7), (IPAddress.Parse("fe80::"), 10),
+            (IPAddress.Parse("fec0::"), 10), (IPAddress.Parse("ff00::"), 8),
+        ];
+
+        /// <summary>
+        /// Baileys <c>isPublicAddress</c>: false for loopback, private, link-local and the other non-public ranges. An IPv4-mapped IPv6 address
+        /// (<c>::ffff:a.b.c.d</c>) is judged by its IPv4 rules.
+        /// </summary>
+        public static bool IsPublicAddress(IPAddress address)
+        {
+            if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
+            var bytes = address.GetAddressBytes();
+            foreach (var (network, prefix) in NonPublicRanges)
+            {
+                var networkBytes = network.GetAddressBytes();
+                if (networkBytes.Length == bytes.Length && InSubnet(bytes, networkBytes, prefix)) return false;
+            }
+            return true;
+        }
+
+        /// <summary>Baileys <c>isPublicAddress</c> for text; anything that is not an IP address is not public.</summary>
+        public static bool IsPublicAddress(string address) => IPAddress.TryParse(address, out var parsed) && IsPublicAddress(parsed);
+
+        private static bool InSubnet(byte[] address, byte[] network, int prefix)
+        {
+            var whole = prefix / 8;
+            for (var i = 0; i < whole; i++)
+            {
+                if (address[i] != network[i]) return false;
+            }
+            var rest = prefix % 8;
+            if (rest == 0) return true;
+            var mask = (byte)(0xFF << (8 - rest));
+            return (address[whole] & mask) == (network[whole] & mask);
+        }
+
+        private static Boom NonPublicAddressError() => new("Link preview URL does not resolve to a public address", new BoomData(403));
+
+        private static async Task<IPAddress[]> ResolvePublicAddressesAsync(string hostname, Func<string, CancellationToken, Task<IPAddress[]>>? resolver, CancellationToken ct)
+        {
+            // an IP literal is judged as is; a name by every address it resolves to
+            var addresses = IPAddress.TryParse(hostname, out var literal)
+                ? [literal]
+                : await (resolver ?? ((name, token) => Dns.GetHostAddressesAsync(name, token))).Invoke(hostname, ct).ConfigureAwait(false);
+            if (addresses.Length == 0 || addresses.Any(a => !IsPublicAddress(a)))
+            {
+                throw NonPublicAddressError();
+            }
+            return addresses;
+        }
+
+        /// <summary>
+        /// Baileys <c>assertPublicHttpUrl</c>: throws unless <paramref name="url"/> is http(s) and every address its host resolves to is public.
+        /// Link previews fetch URLs taken from message text and from the fetched page, so without this a preview can reach services on the
+        /// local network. Returns the first resolved address.
+        /// </summary>
+        public static async Task<IPAddress> AssertPublicHttpUrlAsync(string url, CancellationToken ct = default)
+            => await AssertPublicHttpUrlAsync(url, null, ct).ConfigureAwait(false);
+
+        internal static async Task<IPAddress> AssertPublicHttpUrlAsync(string url, Func<string, CancellationToken, Task<IPAddress[]>>? resolver, CancellationToken ct)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed))
+            {
+                throw new Boom("Invalid link preview URL", new BoomData(400));
+            }
+            if (parsed.Scheme is not ("http" or "https"))
+            {
+                throw new Boom("Link preview URL must use http or https", new BoomData(400));
+            }
+
+            return (await ResolvePublicAddressesAsync(parsed.DnsSafeHost, resolver, ct).ConfigureAwait(false))[0];
+        }
+
+        /// <summary>
+        /// Connect callback of the preview client: the address is checked when the socket connects, so a host cannot pass the check and then
+        /// resolve somewhere else (Baileys <c>publicOnlyLookup</c>).
+        /// </summary>
+        private static async ValueTask<Stream> ConnectToPublicAddressAsync(SocketsHttpConnectionContext context, CancellationToken ct)
+        {
+            var addresses = await ResolvePublicAddressesAsync(context.DnsEndPoint.Host, null, ct).ConfigureAwait(false);
+            var socket = new System.Net.Sockets.Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
+            try
+            {
+                await socket.ConnectAsync(addresses, context.DnsEndPoint.Port, ct).ConfigureAwait(false);
+                return new NetworkStream(socket, ownsSocket: true);
+            }
+            catch
+            {
+                socket.Dispose();
+                throw;
+            }
+        }
+
+        /// <summary>
+        /// Headers sent to an origin other than the one the preview was requested for. Any other header (Authorization, Cookie, an API key) may be a
+        /// credential for the requested origin, so it is not sent elsewhere (Baileys <c>CROSS_ORIGIN_HEADERS</c>).
+        /// </summary>
+        public static readonly IReadOnlySet<string> CrossOriginHeaders = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            { "accept", "accept-language", "accept-encoding", "user-agent", "cache-control", "pragma" };
+
+        private static string OriginOf(Uri uri) => $"{uri.Scheme}://{uri.Authority}".ToLowerInvariant();
+
         // ------------------------------------------------------------------------------------------ fetching
 
         /// <summary>
@@ -198,6 +321,7 @@ namespace BaileysCSharp.Core.Utils
             try
             {
                 var page = await FetchHtmlAsync(client, uri, opts, ct).ConfigureAwait(false);
+                var pageOrigin = OriginOf(uri);
                 if (page == null)
                 {
                     return null;
@@ -222,7 +346,7 @@ namespace BaileysCSharp.Core.Utils
                 {
                     try
                     {
-                        await AddThumbnailAsync(client, info, og.ImageUrl, opts, ct).ConfigureAwait(false);
+                        await AddThumbnailAsync(client, info, og.ImageUrl, pageOrigin, opts, ct).ConfigureAwait(false);
                     }
                     catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
                     {
@@ -239,9 +363,10 @@ namespace BaileysCSharp.Core.Utils
             }
         }
 
-        private static async Task AddThumbnailAsync(HttpClient client, WAUrlInfo info, string imageUrl, LinkPreviewOptions opts, CancellationToken ct)
+        private static async Task AddThumbnailAsync(HttpClient client, WAUrlInfo info, string imageUrl, string pageOrigin, LinkPreviewOptions opts, CancellationToken ct)
         {
-            var bytes = await FetchBytesAsync(client, new Uri(imageUrl), opts, ct).ConfigureAwait(false);
+            // the image url comes from the fetched page: it gets the caller headers only on the origin the preview was requested for
+            var bytes = await FetchBytesAsync(client, new Uri(imageUrl), pageOrigin, opts, ct).ConfigureAwait(false);
             if (bytes == null)
             {
                 return;
@@ -293,7 +418,7 @@ namespace BaileysCSharp.Core.Utils
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(opts.FetchTimeoutMs);
 
-            var (response, finalUri) = await SendFollowingRedirectsAsync(client, uri, opts, sameHostOnly: true, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", cts.Token).ConfigureAwait(false);
+            var (response, finalUri) = await SendFollowingRedirectsAsync(client, uri, OriginOf(uri), opts, sameHostOnly: true, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", cts.Token).ConfigureAwait(false);
             using (response)
             {
                 if (!response.IsSuccessStatusCode)
@@ -324,12 +449,12 @@ namespace BaileysCSharp.Core.Utils
             }
         }
 
-        private static async Task<byte[]?> FetchBytesAsync(HttpClient client, Uri uri, LinkPreviewOptions opts, CancellationToken ct)
+        private static async Task<byte[]?> FetchBytesAsync(HttpClient client, Uri uri, string credentialOrigin, LinkPreviewOptions opts, CancellationToken ct)
         {
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             cts.CancelAfter(opts.FetchTimeoutMs);
 
-            var (response, _) = await SendFollowingRedirectsAsync(client, uri, opts, sameHostOnly: false, "image/*,*/*;q=0.5", cts.Token).ConfigureAwait(false);
+            var (response, _) = await SendFollowingRedirectsAsync(client, uri, credentialOrigin, opts, sameHostOnly: false, "image/*,*/*;q=0.5", cts.Token).ConfigureAwait(false);
             using (response)
             {
                 if (!response.IsSuccessStatusCode)
@@ -366,21 +491,31 @@ namespace BaileysCSharp.Core.Utils
             return probe == 0 || truncate ? buffer.ToArray() : null;
         }
 
-        /// <summary>GET with manual redirects. With <paramref name="sameHostOnly"/> a redirect to another host ends the fetch (Baileys <c>handleRedirects</c>).</summary>
-        private static async Task<(HttpResponseMessage Response, Uri FinalUri)> SendFollowingRedirectsAsync(HttpClient client, Uri uri, LinkPreviewOptions opts,
-            bool sameHostOnly, string accept, CancellationToken ct)
+        /// <summary>
+        /// GET with manual redirects. Every hop, the first included, must be http(s) and resolve to public addresses only (Baileys
+        /// <c>fetchPreviewResource</c>). With <paramref name="sameHostOnly"/> a redirect to another host ends the fetch (Baileys <c>handleRedirects</c>);
+        /// more than <see cref="LinkPreviewOptions.MaxRedirects"/> redirects are a <see cref="Boom"/> 400. The caller headers go only to
+        /// <paramref name="credentialOrigin"/>, other origins get <see cref="CrossOriginHeaders"/>.
+        /// </summary>
+        private static async Task<(HttpResponseMessage Response, Uri FinalUri)> SendFollowingRedirectsAsync(HttpClient client, Uri uri, string credentialOrigin,
+            LinkPreviewOptions opts, bool sameHostOnly, string accept, CancellationToken ct)
         {
             var current = uri;
             for (var redirects = 0; ; redirects++)
             {
+                // also covers IP literals, which skip the connect-time lookup (and any injected client, which connects on its own)
+                await AssertPublicHttpUrlAsync(current.ToString(), opts.ResolveHost, ct).ConfigureAwait(false);
+
                 using var request = new HttpRequestMessage(HttpMethod.Get, current);
                 request.Headers.TryAddWithoutValidation("User-Agent", UserAgent);
                 request.Headers.TryAddWithoutValidation("Accept", accept);
                 request.Headers.TryAddWithoutValidation("Accept-Language", "en");
                 if (opts.Headers != null)
                 {
+                    var sameOrigin = OriginOf(current) == credentialOrigin;
                     foreach (var header in opts.Headers)
                     {
+                        if (!sameOrigin && !CrossOriginHeaders.Contains(header.Key)) continue;
                         request.Headers.Remove(header.Key);
                         request.Headers.TryAddWithoutValidation(header.Key, header.Value);
                     }
@@ -388,15 +523,24 @@ namespace BaileysCSharp.Core.Utils
 
                 var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
                 var status = (int)response.StatusCode;
-                if (status is >= 300 and < 400 && response.Headers.Location != null && redirects < opts.MaxRedirects)
+                // only the redirect statuses; a 304 with a Location is not a redirect
+                if ((status is 301 or 302 or 303 or 307 or 308) && response.Headers.Location != null)
                 {
                     var next = response.Headers.Location.IsAbsoluteUri ? response.Headers.Location : new Uri(current, response.Headers.Location);
+                    response.Dispose(); // the body of a redirect is never read
+                    if (redirects >= opts.MaxRedirects)
+                    {
+                        throw new Boom("Too many redirects for link preview", new BoomData(400));
+                    }
+
                     if (next.Scheme is "http" or "https" && (!sameHostOnly || IsSameSite(current, next)))
                     {
-                        response.Dispose();
                         current = next;
                         continue;
                     }
+
+                    // a redirect the fetch does not follow ends it (the caller sees no preview)
+                    return (new HttpResponseMessage(HttpStatusCode.Redirect), current);
                 }
 
                 return (response, current);
