@@ -127,26 +127,28 @@ namespace BaileysCSharp.Core.Signal
         }
 
         /// <summary>Baileys <c>getLIDForPN</c>: the LID jid (with the device of <paramref name="pn"/>) or null.</summary>
-        public async Task<string?> GetLidForPnAsync(string pn)
+        /// <param name="useUSync">False (Baileys <c>{ useUSync: false }</c>) answers from the store and cache only, never the network.</param>
+        public async Task<string?> GetLidForPnAsync(string pn, bool useUSync = true)
         {
-            var result = await GetLidsForPnsAsync([pn]).ConfigureAwait(false);
+            var result = await GetLidsForPnsAsync([pn], useUSync).ConfigureAwait(false);
             var lid = result?.FirstOrDefault()?.Lid;
             return string.IsNullOrEmpty(lid) ? null : lid;
         }
 
         /// <summary>Baileys <c>getLIDsForPNs</c>: concurrent identical lookups share one execution.</summary>
-        public async Task<IReadOnlyList<LidMapping>?> GetLidsForPnsAsync(IReadOnlyCollection<string> pns)
+        public async Task<IReadOnlyList<LidMapping>?> GetLidsForPnsAsync(IReadOnlyCollection<string> pns, bool useUSync = true)
         {
             if (pns.Count == 0) return null;
 
-            var key = string.Join(",", pns.Distinct().OrderBy(p => p, StringComparer.Ordinal));
+            // local-only and network lookups of the same PNs must not share one in-flight execution (Baileys local: / lookup: prefixes)
+            var key = (useUSync ? "lookup:" : "local:") + string.Join(",", pns.Distinct().OrderBy(p => p, StringComparer.Ordinal));
             if (_inflightLid.TryGetValue(key, out var inflight))
             {
                 _logger.Trace($"Coalescing getLIDsForPNs request for {pns.Count} PNs");
                 return await inflight.ConfigureAwait(false);
             }
 
-            var task = GetLidsForPnsImplAsync(pns);
+            var task = GetLidsForPnsImplAsync(pns, useUSync);
             if (!_inflightLid.TryAdd(key, task))
             {
                 return await task.ConfigureAwait(false);
@@ -162,7 +164,7 @@ namespace BaileysCSharp.Core.Signal
             }
         }
 
-        private async Task<IReadOnlyList<LidMapping>?> GetLidsForPnsImplAsync(IReadOnlyCollection<string> pns)
+        private async Task<IReadOnlyList<LidMapping>?> GetLidsForPnsImplAsync(IReadOnlyCollection<string> pns, bool useUSync)
         {
             var usyncFetch = new Dictionary<string, List<uint>>();
             var successful = new Dictionary<string, LidMapping>();
@@ -222,7 +224,7 @@ namespace BaileysCSharp.Core.Signal
                         continue;
                     }
 
-                    if (_pnToLid == null) continue;
+                    if (_pnToLid == null || !useUSync) continue;
 
                     // an unknown PN is not asked again for a while (every session operation of a PN without LID would otherwise hit the network)
                     if (_noMapping.TryGetValue(pnUser, out var until) && until > now) continue;

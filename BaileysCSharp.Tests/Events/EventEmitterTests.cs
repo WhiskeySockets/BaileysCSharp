@@ -487,7 +487,7 @@ namespace BaileysCSharp.Tests.Events
             ev.Emit(BaileysEvents.MessagingHistorySet, new MessageHistoryModel(
                 new List<ContactModel> { new() { ID = "c1", Notify = "Uno" }, new() { ID = "c2", Name = "Two" } },
                 new List<ChatModel> { Chat("a"), Chat("b") },
-                new List<WebMessageInfo> { Message("A"), Message("B") }, true) { Progress = 20 });
+                new List<WebMessageInfo> { Message("A"), Message("B") }, true) { Progress = 20, SyncType = HistorySync.Types.HistorySyncType.Recent });
             ev.Flush();
             await ev.WaitForIdleAsync();
 
@@ -499,6 +499,31 @@ namespace BaileysCSharp.Tests.Events
             Assert.That(set.Contacts[0].Notify, Is.EqualTo("Uno"), "contacts are overlaid");
             Assert.That(set.IsLatest, Is.True, "isLatest is OR-ed");
             Assert.That(set.Progress, Is.EqualTo(20u), "progress is last-wins");
+        }
+
+        [Test]
+        public async Task HistorySet_WithoutSyncType_DoesNotResetTheSyncState()
+        {
+            using var ev = NewEmitter();
+            var rec = await Record(ev);
+
+            ev.Buffer();
+            ev.Emit(BaileysEvents.MessagingHistorySet, new MessageHistoryModel(
+                new List<ContactModel>(), new List<ChatModel> { Chat("a") }, new List<WebMessageInfo> { Message("A") }, false)
+            { Progress = 10, ChunkOrder = 3, PeerDataRequestSessionId = "S1", SyncType = HistorySync.Types.HistorySyncType.Recent });
+            // an imported group history bundle: no syncType, so none of the sync fields is taken over
+            ev.Emit(BaileysEvents.MessagingHistorySet, new MessageHistoryModel(
+                new List<ContactModel>(), new List<ChatModel>(), new List<WebMessageInfo> { Message("B") }, false)
+            { Progress = 99, ChunkOrder = 9, PeerDataRequestSessionId = "S2" });
+            ev.Flush();
+            await ev.WaitForIdleAsync();
+
+            var set = rec.Single().MessagingHistorySet!;
+            Assert.That(set.Messages.Select(m => m.Key.Id), Is.EqualTo(new[] { "A", "B" }));
+            Assert.That(set.SyncType, Is.EqualTo(HistorySync.Types.HistorySyncType.Recent));
+            Assert.That(set.Progress, Is.EqualTo(10u));
+            Assert.That(set.ChunkOrder, Is.EqualTo(3u));
+            Assert.That(set.PeerDataRequestSessionId, Is.EqualTo("S1"));
         }
 
         [Test]

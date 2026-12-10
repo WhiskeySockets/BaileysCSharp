@@ -247,6 +247,28 @@ namespace BaileysCSharp.Core.Utils
             }
         }
 
+        /// <summary>
+        /// Baileys <c>tryIncrement</c> (M12): checks the limit and increments in one critical section, so two parallel retry requests for a
+        /// message cannot both pass the check. <c>Proceed</c> is false (counter untouched, <c>Count</c> is the current value) once the maximum
+        /// was reached; otherwise the counter was incremented and <c>Count</c> is the new value. Prefer it over
+        /// <see cref="HasExceededMaxRetries"/> followed by <see cref="IncrementRetryCount"/>.
+        /// </summary>
+        public (bool Proceed, int Count) TryIncrement(string messageId)
+        {
+            lock (_gate)
+            {
+                _retryCounters.TryGet(messageId, out var current);
+                if (current >= MaxMsgRetryCount)
+                {
+                    return (false, current);
+                }
+
+                _retryCounters.Set(messageId, current + 1);
+                _statistics.TotalRetries++;
+                return (true, current + 1);
+            }
+        }
+
         public int GetRetryCount(string messageId)
         {
             lock (_gate)
@@ -273,6 +295,25 @@ namespace BaileysCSharp.Core.Utils
                 _resendCounters.TryGet(key, out var count);
                 _resendCounters.Set(key, count + 1);
             }
+        }
+
+        /// <summary>
+        /// Baileys <c>msgRetryCache</c> key of a message's retry requests: <c>{id}:{participant}</c> where the participant falls back to the
+        /// chat, then to the stanza's <c>from</c> (never the literal "undefined", which would merge every participant-less stanza).
+        /// </summary>
+        public static string RetryCacheKey(string messageId, string? participant, string? remoteJid, string? from)
+            => $"{messageId}:{(!string.IsNullOrEmpty(participant) ? participant : !string.IsNullOrEmpty(remoteJid) ? remoteJid : from)}";
+
+        /// <summary>Records the number of retry requests sent for a <see cref="RetryCacheKey"/> (shares the store of the re-send counters, like Baileys' one <c>msgRetryCache</c>).</summary>
+        public void SetRetryRequestCount(string cacheKey, int count)
+        {
+            lock (_gate) _resendCounters.Set(cacheKey, count);
+        }
+
+        /// <summary>The number recorded by <see cref="SetRetryRequestCount"/> (or the re-send counter) for the key, 0 when none.</summary>
+        public int GetRetryRequestCount(string cacheKey)
+        {
+            lock (_gate) return _resendCounters.TryGet(cacheKey, out var count) ? count : 0;
         }
 
         public bool HasExceededMaxRetries(string messageId) => GetRetryCount(messageId) >= MaxMsgRetryCount;

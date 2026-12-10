@@ -175,7 +175,7 @@ namespace BaileysCSharp.Core.Utils
                         }
                         break;
                     case Message.Types.ProtocolMessage.Types.Type.Revoke:
-                        ev.Emit(EmitType.Update, [MessageUpdate.FromRevoke(message, protocolMsg)]);
+                        ev.Emit(EmitType.Update, [MessageUpdate.FromRevoke(message, protocolMsg, meId, creds.Me?.LID)]);
                         //TODO: check this
                         break;
                     case Message.Types.ProtocolMessage.Types.Type.EphemeralSetting:
@@ -215,13 +215,14 @@ namespace BaileysCSharp.Core.Utils
                     case Message.Types.ProtocolMessage.Types.Type.GroupMemberLabelChange:
                         {
                             var memberLabel = protocolMsg.MemberLabel;
-                            if (memberLabel != null && !string.IsNullOrEmpty(memberLabel.Label))
+                            // an empty label means the member removed their tag (WA Web handles any memberLabel)
+                            if (memberLabel != null)
                             {
                                 ev.Emit(BaileysEvents.GroupMemberTagUpdate, new GroupMemberTagUpdate(
                                     chat.ID,
                                     message.Key.Participant,
                                     message.Key.ParticipantAlt,
-                                    memberLabel.Label,
+                                    memberLabel.Label ?? "",
                                     (long)message.MessageTimestamp));
                             }
                         }

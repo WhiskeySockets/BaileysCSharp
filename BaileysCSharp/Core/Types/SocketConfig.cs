@@ -142,6 +142,12 @@ namespace BaileysCSharp.Core.Types
         /// </summary>
         public Func<string, bool> ShouldIgnoreJid { get; set; } = _ => false;
 
+        /// <summary>
+        /// Baileys <c>getStatusSessionMode</c>: whether status publications decrypt with a separate <c>_status</c> session. 0 never, 1 (default) when
+        /// the stanza's <c>&lt;meta session_scope="status"&gt;</c> says so (status@broadcast always), 2 same as 1, 3 always for statuses.
+        /// </summary>
+        public Func<int>? GetStatusSessionMode { get; set; }
+
         private static string Root
         {
             get

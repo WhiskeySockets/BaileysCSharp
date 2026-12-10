@@ -23,6 +23,62 @@ namespace BaileysCSharp.Core.Signal
         public SignalRepository Repository { get; }
         public BaileysCSharp.Core.Logging.ILogger? Logger { get; set; }
 
+        /// <summary>Baileys <c>WAMessage.statusKind</c> (<see cref="StatusKinds"/>): set for statuses, null for ordinary messages. A decrypted <c>groupStatusMessageV2</c> in a group also makes it <c>group</c>.</summary>
+        public string? StatusKind { get; set; }
+
+        /// <summary>Baileys <c>WAMessage.isGroupStatus</c>: the stanza (or the decrypted content) marks a group status.</summary>
+        public bool IsGroupStatus { get; set; }
+
+        /// <summary>Baileys <c>getStatusSessionMode</c> (default 1).</summary>
+        public int StatusSessionMode { get; set; } = 1;
+
+        /// <summary>Baileys <c>msgType</c> of the decoded stanza (<c>chat</c>, <c>group</c>, <c>other_status</c>, ...).</summary>
+        public string MsgType { get; set; } = "";
+
+        /// <summary>The ratchet this stanza decrypts with (Baileys <c>getStatusSessionScope</c>).</summary>
+        public SessionScope SessionScope => MessageDecoder.GetStatusSessionScope(Stanza, StatusSessionMode);
+
+        /// <summary>
+        /// Baileys <c>unwrapDeviceSentMessage</c>: the message inside a <c>deviceSentMessage</c>. The sending device can put message-level
+        /// context beside the wrapper; it is merged into the inner message's context (inner values win) so linked devices keep e.g. the
+        /// <c>messageSecret</c>.
+        /// </summary>
+        public static Message UnwrapDeviceSentMessage(Message msg)
+        {
+            var inner = msg.DeviceSentMessage?.Message;
+            if (inner == null) return msg;
+
+            var outer = msg.MessageContextInfo;
+            if (outer == null) return inner;
+
+            var merged = outer.Clone();
+            var innerContext = inner.MessageContextInfo;
+            if (innerContext != null)
+            {
+                foreach (var field in MessageContextInfo.Descriptor.Fields.InFieldNumberOrder())
+                {
+                    if (field.IsRepeated) continue;
+                    if (field.Accessor.HasValue(innerContext))
+                    {
+                        field.Accessor.SetValue(merged, field.Accessor.GetValue(innerContext));
+                    }
+                }
+                // an absent repeated field decodes empty: only a non-empty inner list replaces the outer one
+                if (innerContext.ThreadId.Count > 0)
+                {
+                    merged.ThreadId.Clear();
+                    merged.ThreadId.AddRange(innerContext.ThreadId);
+                }
+            }
+
+            inner.MessageContextInfo = merged;
+            return inner;
+        }
+
+        /// <summary>Baileys <c>hasGroupStatusWrapper</c>.</summary>
+        internal static bool HasGroupStatusWrapper(Message? message)
+            => message?.GroupStatusMessageV2?.Message != null || message?.GroupStatusMessage?.Message != null;
+
         /// <summary>Baileys <c>getDecryptionJid</c>: LID senders decrypt as they are, a PN sender with a known LID decrypts as that LID.</summary>
         public static async Task<string> GetDecryptionJidAsync(string sender, SignalRepository repository)
         {
@@ -47,8 +103,12 @@ namespace BaileysCSharp.Core.Signal
             {
                 try
                 {
-                    await repository.LidMapping.StoreLidPnMappingsAsync([new Events.LidMapping(sender, senderAlt)]).ConfigureAwait(false);
-                    await repository.MigrateSessionAsync(sender, senderAlt).ConfigureAwait(false);
+                    // look up, store and migrate as one step per alt jid, so parallel stanzas of one sender migrate once
+                    await repository.LidMigrationLocks.RunAsync($"lid-migration:{senderAlt}", async () =>
+                    {
+                        await repository.LidMapping.StoreLidPnMappingsAsync([new Events.LidMapping(sender, senderAlt)]).ConfigureAwait(false);
+                        await repository.MigrateSessionAsync(sender, senderAlt).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
                     logger?.Debug(new { sender, senderAlt }, "Stored LID mapping from envelope");
                 }
                 catch (Exception ex)
@@ -97,7 +157,7 @@ namespace BaileysCSharp.Core.Signal
                                     break;
                                 case "pkmsg":
                                 case "msg":
-                                    msgBuffer = await Repository.DecryptMessageAsync(decryptionJid, e2eType, buffer).ConfigureAwait(false);
+                                    msgBuffer = await Repository.DecryptMessageAsync(decryptionJid, e2eType, buffer, SessionScope).ConfigureAwait(false);
                                     break;
                                 default:
                                 case "plaintext":
@@ -106,7 +166,11 @@ namespace BaileysCSharp.Core.Signal
                             }
 
                             var msg = Message.Parser.ParseFrom(node.tag == "plaintext" ? msgBuffer : msgBuffer.UnpadRandomMax16());
-                            msg = msg.DeviceSentMessage?.Message ?? msg;
+                            msg = UnwrapDeviceSentMessage(msg);
+                            if (msg.GroupStatusMessageV2?.Message != null && IsJidGroup(Msg.Key?.RemoteJid ?? ""))
+                            {
+                                StatusKind = StatusKinds.Group;
+                            }
                             if (msg.SenderKeyDistributionMessage != null)
                             {
                                 await Repository.ProcessSenderKeyDistributionMessageAsync(Author, msg.SenderKeyDistributionMessage).ConfigureAwait(false);
@@ -122,6 +186,10 @@ namespace BaileysCSharp.Core.Signal
                 Msg.MessageStubType = WebMessageInfo.Types.StubType.Ciphertext;
                 Msg.MessageStubParameters.Add($"{ex.GetType().Name} - {ex.Message}");
 
+            }
+            if (MsgType == "group" && HasGroupStatusWrapper(Msg.Message))
+            {
+                IsGroupStatus = true;
             }
             if (decryptables == 0)
             {

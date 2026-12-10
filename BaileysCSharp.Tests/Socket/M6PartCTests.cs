@@ -1023,10 +1023,11 @@ namespace BaileysCSharp.Tests.Socket
 
             Assert.That(h.MemberTags.Single(), Is.EqualTo(new GroupMemberTagUpdate("120363111111111111@g.us", "9000000009@lid", "27111111111@s.whatsapp.net", "Moderator", 1_800_000_100)));
 
-            // an empty label is no update
+            // an empty label means the member removed their tag: still an update, with an empty label
             message.Message.ProtocolMessage.MemberLabel = new MemberLabel();
             await h.Process(message);
-            Assert.That(h.MemberTags, Has.Count.EqualTo(1));
+            Assert.That(h.MemberTags, Has.Count.EqualTo(2));
+            Assert.That(h.MemberTags[1].Label, Is.EqualTo(""));
         }
     }
 }

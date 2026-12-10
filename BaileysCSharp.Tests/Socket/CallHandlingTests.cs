@@ -144,7 +144,7 @@ namespace BaileysCSharp.Tests.Socket
             Assert.That(ringing.IsVideo, Is.True);
             Assert.That(ringing.IsGroup, Is.True);
             Assert.That(ringing.CallerPn, Is.EqualTo("27999@s.whatsapp.net"), "callerPn is filled from the offer when the stanza has none");
-            Assert.That(ringing.GroupJid, Is.Null, "groupJid is not carried over (Baileys)");
+            Assert.That(ringing.GroupJid, Is.EqualTo("120363000000000000@g.us"), "groupJid is carried across the call updates");
             Assert.That(cache.Count, Is.EqualTo(1));
 
             var own = Parse(Call("preaccept", new() { ["caller_pn"] = "27888@s.whatsapp.net" }), cache);
@@ -169,12 +169,14 @@ namespace BaileysCSharp.Tests.Socket
         }
 
         [Test]
-        public void TimeoutTerminate_EvictsTheOffer()
+        public void TimeoutTerminate_KeepsTheOffer_ForALaterTerminate()
         {
             var cache = Cache();
             Parse(Call("offer"), cache);
             var end = Parse(Call("terminate", new() { ["reason"] = "timeout" }), cache);
             Assert.That(end.Status, Is.EqualTo(WaCallStatus.Timeout));
+            Assert.That(cache.Count, Is.EqualTo(1), "WhatsApp can send a terminate after a timeout without repeating the offer metadata");
+            Assert.That(Parse(Call("terminate"), cache).Status, Is.EqualTo(WaCallStatus.Terminate));
             Assert.That(cache.Count, Is.EqualTo(0));
         }
 

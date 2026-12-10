@@ -8,9 +8,9 @@ namespace BaileysCSharp.Core.Utils
     {
         /// <summary>
         /// The receipt without a key bundle: <c>to = from</c>, optional <c>recipient</c>/<c>participant</c>, a <c>retry</c> child
-        /// (<c>count</c>, <c>id</c>, <c>t</c>, <c>v=1</c>, <c>error=0</c>) and the <c>registration</c> id (4 bytes big endian).
+        /// (<c>count</c>, <c>id</c>, <c>t</c>, <c>v=1</c>, <c>error=0</c>) and the <c>registration</c> id (4 bytes big endian). <paramref name="receiptClass"/> (<c>status</c>) sets the receipt class.
         /// </summary>
-        public static BinaryNode Build(BinaryNode node, int retryCount, int registrationId)
+        public static BinaryNode Build(BinaryNode node, int retryCount, int registrationId, string? receiptClass = null)
         {
             var msgId = node.attrs["id"];
             var receipt = new BinaryNode("receipt")
@@ -38,6 +38,11 @@ namespace BaileysCSharp.Core.Utils
                 }
             };
 
+            // the retry of a status carries class="status" (Baileys: fullMessage.statusKind)
+            if (!string.IsNullOrEmpty(receiptClass))
+            {
+                receipt.attrs["class"] = receiptClass;
+            }
             if (node.attrs.TryGetValue("recipient", out var recipient) && !string.IsNullOrEmpty(recipient))
             {
                 receipt.attrs["recipient"] = recipient;

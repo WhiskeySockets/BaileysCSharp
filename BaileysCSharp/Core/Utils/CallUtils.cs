@@ -158,15 +158,35 @@ namespace BaileysCSharp.Core.Utils
                 call.IsVideo = existing.IsVideo;
                 call.IsGroup = existing.IsGroup;
                 call.CallerPn = !string.IsNullOrEmpty(call.CallerPn) ? call.CallerPn : existing.CallerPn;
+                // later stanzas of a group call do not repeat the group
+                if (!string.IsNullOrEmpty(existing.GroupJid))
+                {
+                    call.GroupJid = existing.GroupJid;
+                }
             }
 
-            // delete data once call has ended
-            if (status is WaCallStatus.Reject or WaCallStatus.Accept or WaCallStatus.Timeout or WaCallStatus.Terminate)
+            // delete data once call has ended. A timeout keeps the offer: WhatsApp can send a terminate after a timeout without repeating the offer metadata.
+            if (status is WaCallStatus.Reject or WaCallStatus.Accept or WaCallStatus.Terminate)
             {
                 offers.Delete(call.Id);
             }
 
             return call;
+        }
+
+        /// <summary>
+        /// The LID user of the call creator (<c>call-creator</c>, else the info child's <c>from</c>) when it is a LID or hosted LID, else null
+        /// (Baileys <c>creatorLidUser</c>).
+        /// </summary>
+        public static string? GetCreatorLidUser(BinaryNode node)
+        {
+            var infoChild = GetAllBinaryNodeChildren(node).FirstOrDefault();
+            if (infoChild == null) return null;
+            var fromAttr = infoChild.getattr("from");
+            var from = !string.IsNullOrEmpty(fromAttr) ? fromAttr : infoChild.getattr("call-creator") ?? "";
+            var creatorAttr = infoChild.getattr("call-creator");
+            var creator = !string.IsNullOrEmpty(creatorAttr) ? creatorAttr : from;
+            return JidUtils.IsLidUser(creator) || JidUtils.IsHostedLidUser(creator) ? JidUtils.JidDecode(creator)?.User : null;
         }
 
         private static string? FirstNonEmpty(params string?[] values) => values.FirstOrDefault(v => !string.IsNullOrEmpty(v));

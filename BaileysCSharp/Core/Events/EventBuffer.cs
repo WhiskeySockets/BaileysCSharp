@@ -233,13 +233,21 @@ namespace BaileysCSharp.Core.Events
             }
 
             History.Empty = false;
-            History.SyncType = data.SyncType;
+            // a set without a syncType (an imported group history bundle) must not reset the sync state
+            var isSyncChunk = data.SyncType != null;
+            if (isSyncChunk)
+            {
+                History.SyncType = data.SyncType;
+            }
             if (data.PastParticipants is { Count: > 0 })
                 History.PastParticipants = MergePastParticipants(History.PastParticipants, data.PastParticipants);
 
-            History.Progress = data.Progress;
-            History.ChunkOrder = data.ChunkOrder;
-            History.PeerDataRequestSessionId = data.PeerDataRequestSessionId;
+            if (isSyncChunk)
+            {
+                History.Progress = data.Progress;
+                History.ChunkOrder = data.ChunkOrder;
+                History.PeerDataRequestSessionId = data.PeerDataRequestSessionId;
+            }
             History.IsLatest = data.IsLatest || History.IsLatest;
         }
 

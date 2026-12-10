@@ -46,6 +46,12 @@ namespace BaileysCSharp.Core.Socket
         /// <summary>usync device lists (Baileys <c>userDevicesCache</c> + <c>devicesMutex</c>, 5 min TTL), also updated by device notifications.</summary>
         protected internal UserDevicesCache UserDevices { get; }
 
+        /// <summary>Baileys <c>pendingMessageAcks</c>: stanzas waiting for their <c>ack class="message"</c>, completed by the receive side.</summary>
+        internal PendingMessageAcks PendingAcks { get; } = new();
+
+        /// <summary>Baileys <c>newsletterServerIds</c>: <c>server_id</c> of newsletter messages, learned from their acks.</summary>
+        internal NewsletterServerIdCache NewsletterServerIds { get; } = new();
+
         // tctoken storage ids with an issuance in flight (Baileys inFlightTcTokenIssuance), so rapid sends do not issue twice
         private readonly HashSet<string> inFlightTcTokenIssuance = new(StringComparer.Ordinal);
 

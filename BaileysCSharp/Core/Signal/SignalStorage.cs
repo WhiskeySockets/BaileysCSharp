@@ -10,6 +10,16 @@ using static BaileysCSharp.Core.Utils.CryptoUtils;
 namespace BaileysCSharp.Core.Signal
 {
     /// <summary>
+    /// Which pairwise ratchet of a peer a session operation uses (Baileys <c>sessionScope</c>). Status publications use their own
+    /// ratchet with a peer, stored beside the chat row under the id <c>{address}_status</c>.
+    /// </summary>
+    public enum SessionScope
+    {
+        Default,
+        Status,
+    }
+
+    /// <summary>
     /// Adapter between the libsignal-style session/group layer and the creds + <see cref="ISignalKeyStore"/>
     /// (Baileys <c>Signal/libsignal.ts</c> <c>SignalStorage</c>).
     /// </summary>
@@ -30,6 +40,27 @@ namespace BaileysCSharp.Core.Signal
 
         /// <summary>Per-address / per-sender-key serialization of session and group operations.</summary>
         public AddressQueue Queue { get; } = new AddressQueue();
+
+        /// <summary>The ratchet this storage reads and writes (<see cref="SessionScope.Default"/> unless made by <see cref="ForScope"/>).</summary>
+        public SessionScope Scope { get; private set; } = SessionScope.Default;
+
+        /// <summary>
+        /// A view of this storage whose session rows are those of <paramref name="scope"/> (Baileys <c>scopedSignalStore</c>). Everything else
+        /// (identity keys, pre-keys, sender keys, the address queue) is shared, so an identity replacement seen through either scope clears both rows.
+        /// </summary>
+        public SignalStorage ForScope(SessionScope scope)
+        {
+            if (scope == Scope) return this;
+            var view = (SignalStorage)MemberwiseClone();
+            view.Scope = scope;
+            return view;
+        }
+
+        /// <summary>Suffix of the status session row id (Baileys <c>statusSessionId</c>).</summary>
+        internal const string StatusSessionSuffix = "_status";
+
+        /// <summary>The key-store id of the session row of <paramref name="id"/> in <paramref name="scope"/>.</summary>
+        internal static string SessionRowId(string id, SessionScope scope) => scope == SessionScope.Status ? id + StatusSessionSuffix : id;
 
         public AuthenticationCreds Creds { get; set; }
         public ISignalKeyStore Keys { get; set; }
@@ -59,8 +90,10 @@ namespace BaileysCSharp.Core.Signal
 
             if (existing != null && !existing.AsSpan().SequenceEqual(identityKey))
             {
+                // the chat and status ratchets with a peer share its identity key: a replaced identity clears both
                 var set = new SignalDataSet()
                     .Set(SignalKeyTypes.Session, wireJid, null)
+                    .Set(SignalKeyTypes.Session, SessionRowId(wireJid, SessionScope.Status), null)
                     .Set(SignalKeyTypes.IdentityKey, wireJid, identityKey);
                 if (LegacyAddressId(wireJid) is { } legacy) set.Set(SignalKeyTypes.Session, legacy, null);
                 await Keys.SetAsync(set).ConfigureAwait(false);
@@ -212,8 +245,8 @@ namespace BaileysCSharp.Core.Signal
         internal async Task<SessionRecord?> LoadSessionAsync(ProtocolAddress address)
         {
             var id = await ResolveLidSignalAddressAsync(address.ToString()).ConfigureAwait(false);
-            var record = await Keys.GetOneAsync(SignalKeyTypes.Session, id).ConfigureAwait(false);
-            if (record == null && LegacyAddressId(id) is { } legacy)
+            var record = await Keys.GetOneAsync(SignalKeyTypes.Session, SessionRowId(id, Scope)).ConfigureAwait(false);
+            if (record == null && Scope == SessionScope.Default && LegacyAddressId(id) is { } legacy)
             {
                 record = await Keys.GetOneAsync(SignalKeyTypes.Session, legacy).ConfigureAwait(false);
             }
@@ -223,8 +256,8 @@ namespace BaileysCSharp.Core.Signal
         internal async Task StoreSessionAsync(ProtocolAddress address, SessionRecord record)
         {
             var id = await ResolveLidSignalAddressAsync(address.ToString()).ConfigureAwait(false);
-            var set = new SignalDataSet().Set(SignalKeyTypes.Session, id, record);
-            if (LegacyAddressId(id) is { } legacy) set.Set(SignalKeyTypes.Session, legacy, null);
+            var set = new SignalDataSet().Set(SignalKeyTypes.Session, SessionRowId(id, Scope), record);
+            if (Scope == SessionScope.Default && LegacyAddressId(id) is { } legacy) set.Set(SignalKeyTypes.Session, legacy, null);
             await Keys.SetAsync(set).ConfigureAwait(false);
         }
 

@@ -140,6 +140,12 @@ namespace BaileysCSharp.Core.Utils
             return id.EndsWith("@broadcast");
         }
 
+        /// <summary>Baileys <c>isJidMetaAI</c>: a Meta AI bot jid (<c>@bot</c>).</summary>
+        public static bool IsJidMetaAI(string? id)
+        {
+            return id != null && id.EndsWith("@bot");
+        }
+
         public static bool IsJidStatusBroadcast(string id)
         {
             return id == "status@broadcast";

@@ -1,6 +1,7 @@
 ﻿using BaileysCSharp.Core.Auth;
 using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Exceptions;
+using BaileysCSharp.Core.Signal;
 using BaileysCSharp.Core.Signal.Group;
 using BaileysCSharp.Core.Signal.LibSignal;
 using BaileysCSharp.Core.Types;
@@ -30,6 +31,7 @@ namespace BaileysCSharp.Core.Socket
             {
                 nodeMutex.Dispose();
                 retryMutex.Dispose();
+                callLocks.Dispose();
                 connectionTap?.Dispose();
             }
         }
@@ -62,6 +64,9 @@ namespace BaileysCSharp.Core.Socket
                 config.TimeProvider,
                 mappings => Repository.LidMapping.StoreLidPnMappingsAsync(mappings));
             events["CB:message"] = node => ProcessNode(OfflineNodeTypes.Message, node, "processing message", HandleMessage);
+            // WhatsApp delivers contacts' status updates as a <status> stanza shaped like a status@broadcast <message>. Until it is
+            // answered the server redelivers it on every reconnect and ends the stream (stream:error with an ack of class status)
+            events["CB:status"] = node => ProcessNode(OfflineNodeTypes.Status, node, "processing status", HandleStatus);
             events["CB:call"] = node => ProcessNode(OfflineNodeTypes.Call, node, "handling call", HandleCall);
             events["CB:receipt"] = node => ProcessNode(OfflineNodeTypes.Receipt, node, "handling receipt", HandleReceipt);
             events["CB:notification"] = node => ProcessNode(OfflineNodeTypes.Notification, node, "handling notification", HandleNotification);
@@ -71,6 +76,7 @@ namespace BaileysCSharp.Core.Socket
                 new Dictionary<string, Func<BinaryNode, Task>>
                 {
                     [OfflineNodeTypes.Message] = HandleMessage,
+                    [OfflineNodeTypes.Status] = HandleStatus,
                     [OfflineNodeTypes.Call] = HandleCall,
                     [OfflineNodeTypes.Receipt] = HandleReceipt,
                     [OfflineNodeTypes.Notification] = HandleNotification,
@@ -97,6 +103,8 @@ namespace BaileysCSharp.Core.Socket
             if (e.Connection == WAConnectionState.Close)
             {
                 TcTokens.CancelPendingSave();
+                // nobody will ack what was sent on the closed connection
+                PendingAcks.FinishAll(new Boom("Connection Closed", new BoomData((int)DisconnectReason.ConnectionClosed)));
             }
 
             // prune expired tctokens when coming online, at most once per 24 hours (WA Web CLEAN_TC_TOKENS)
@@ -161,25 +169,71 @@ namespace BaileysCSharp.Core.Socket
 
         private async Task<bool> OnHandleAck(BinaryNode node)
         {
-            return await ProcessNodeWithBuffer(node, "handling ack", HandleBadAck);
+            // like Baileys (handleMessageAck) outside the node queue and its buffer: acks are not ordered with the other stanzas
+            try
+            {
+                await HandleMessageAck(node).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                OnUnexpectedError(ex, "handling message ack");
+            }
+            return true;
         }
 
         /// <summary>
-        /// Baileys <c>handleBadAck</c>: an ack carrying an <c>error</c> means the server (or a device) rejected the message, which is
-        /// reported as a <c>messages.update</c> with status ERROR. The phash resend is disabled like upstream (it loops).
+        /// Baileys <c>handleMessageAck</c>: completes the pending ack registered for the stanza (<see cref="PendingAcks"/>, by chat and id),
+        /// ignores the acks of channel edits / deletes (<c>edit</c> 3 and 8, they reuse the id of the post), reports an ack carrying an
+        /// <c>error</c> (the server or a device rejected the message) as a <c>messages.update</c> with status ERROR and, for a newsletter
+        /// message, stores the <c>server_id</c> and reports SERVER_ACK. The phash resend is disabled like upstream (it loops).
         /// </summary>
-        private async Task HandleBadAck(BinaryNode node)
+        private async Task HandleMessageAck(BinaryNode node)
         {
+            var from = node.getattr("from");
+            var id = node.getattr("id");
+            var serverId = node.getattr("server_id");
+            var edit = node.getattr("edit");
+            var isNewsletter = !string.IsNullOrEmpty(from) && JidUtils.IsJidNewsletter(from);
+            var ackKey = !string.IsNullOrEmpty(from) && !string.IsNullOrEmpty(id) ? PendingMessageAcks.Key(from, id) : null;
+            PendingMessageAck? pending = null;
+            if (ackKey != null) PendingAcks.TryGet(ackKey, out pending);
+
+            var mutation = isNewsletter && (edit == "3" || edit == "8");
+            if ((isNewsletter ? !mutation : string.IsNullOrEmpty(edit)) || pending?.Mutation == true)
+            {
+                pending?.Finish(node);
+            }
+
+            // channel mutations reuse the post id, but their ack only completes the mutation
+            if (mutation || pending?.Mutation == true)
+            {
+                return;
+            }
+
             var key = new MessageKey()
             {
-                RemoteJid = node.getattr("from") ?? "",
+                RemoteJid = from ?? "",
                 FromMe = true,
-                Id = node.getattr("id") ?? ""
+                Id = id ?? ""
             };
 
             var error = node.getattr("error");
             if (error == null)
             {
+                if (isNewsletter && ackKey != null && !string.IsNullOrEmpty(serverId))
+                {
+                    NewsletterServerIds.Set(ackKey, serverId);
+                    var serverKey = key.CloneWithExtras();
+                    serverKey.ServerId = serverId;
+                    EV.Emit(BaileysEvents.MessagesUpdate, (IReadOnlyList<MessageUpdate>)new List<MessageUpdate>
+                    {
+                        new MessageUpdate
+                        {
+                            Key = key,
+                            Update = new MessageUpdateModel { Key = serverKey, Status = WebMessageInfo.Types.Status.ServerAck },
+                        },
+                    });
+                }
                 return;
             }
 
@@ -513,18 +567,48 @@ namespace BaileysCSharp.Core.Socket
                     }
                     break;
                 case "server_sync":
-                    var update = GetBinaryNodeChild(node, "collection");
-                    if (update != null)
+                    // WA Web (WAWebHandleServerSyncNotification) marks every listed collection for sync and acks right away; the sync runs on its own.
+                    // Awaiting it here held the ack, and the notification queue, for as long as a slow download lasted. Each collection syncs on its
+                    // own so a slow one does not hold up the others.
+                    var collections = GetBinaryNodeChildren(node, "collection")
+                        .Select(c => c.getattr("name"))
+                        .Where(n => !string.IsNullOrEmpty(n))
+                        .Distinct(StringComparer.Ordinal)
+                        .ToList();
+                    foreach (var collection in collections)
                     {
-                        var name = update.attrs["name"];
-                        await ResyncAppState([name], false);
+                        var collectionName = collection!;
+                        _ = DetachedTask.Run(async () =>
+                        {
+                            try
+                            {
+                                await ResyncAppState([collectionName], false).ConfigureAwait(false);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                Logger.Error(new { ex.Message, collection = collectionName }, "server_sync resync failed");
+                            }
+                        });
                     }
                     break;
                 case "picture":
                     var setPicture = GetBinaryNodeChild(node, "set");
                     var delPicture = GetBinaryNodeChild(node, "delete");
 
-                    var contact = StateReader.GetContact(from);
+                    // WA Web (WAWebHandleProfilePicNotification): the chat whose picture changed is the child's jid; `from` is only the sender.
+                    // Without a jid the child carries a contact hash instead (not resolved here). <request> and <set_avatar> are no picture change.
+                    var pictureChange = setPicture ?? delPicture;
+                    if (pictureChange == null)
+                    {
+                        break;
+                    }
+
+                    var pictureJid = pictureChange.getattr("jid");
+                    var pictureTarget = !string.IsNullOrEmpty(pictureJid) ? JidUtils.JidNormalizedUser(pictureJid)
+                        : !string.IsNullOrEmpty(from) ? from
+                        : pictureChange.getattr("hash") ?? "";
+                    // processNode only checked the sender; the target can be a different, ignored chat
+                    var contact = string.IsNullOrEmpty(pictureTarget) || SocketConfig.ShouldIgnoreJid(pictureTarget) ? null : StateReader.GetContact(pictureTarget);
                     if (contact != null)
                     {
                         contact.ImgUrl = (setPicture != null ? "changed" : "removed");
@@ -591,7 +675,8 @@ namespace BaileysCSharp.Core.Socket
                     break;
 
                 default:
-                    Logger.Warn(new { nodeType }, "Node type in Process Notification has not been implemented");
+                    // unknown types (business, contacts, ...) are ignored silently, as Baileys does
+                    Logger.Debug(new { nodeType }, "ignoring notification of unhandled type");
 
                     break;
             }
@@ -668,6 +753,9 @@ namespace BaileysCSharp.Core.Socket
         /// <summary>Per-jid debounce of identity-change session refreshes (Baileys <c>identityAssertDebounce</c>).</summary>
         private readonly IdentityDebounceCache identityAssertDebounce;
 
+        /// <summary>Jids whose identity-change session refresh is running (Baileys <c>inFlightIdentityRefreshes</c>).</summary>
+        private readonly HashSet<string> inFlightIdentityRefreshes = new(StringComparer.Ordinal);
+
         /// <summary>
         /// Baileys <c>handleIdentityChange</c> as used by <c>handleEncryptNotification</c>: a contact's identity changed, so its session is
         /// re-established (unless self, companion device, debounced, no session or offline). Before the refresh our privacy token is re-issued.
@@ -681,6 +769,7 @@ namespace BaileysCSharp.Core.Socket
                 ValidateSession = jid => Repository.ValidateSessionAsync(jid),
                 AssertSessions = (jids, force) => AssertSessions(jids.ToList(), force),
                 DebounceCache = identityAssertDebounce,
+                InFlightRefreshes = inFlightIdentityRefreshes,
                 Logger = Logger,
                 OnBeforeSessionRefresh = ReissueTcTokenAfterIdentityChange,
             });
@@ -906,43 +995,49 @@ namespace BaileysCSharp.Core.Socket
                 // or another device of ours has read some messages
                 if (status > WebMessageInfo.Types.Status.DeliveryAck || !isNodeFromMe)
                 {
-                    if (JidUtils.IsJidGroup(remoteJid))
+                    // the receipt time, only when it is a positive integer (a malformed or missing t must not throw or emit garbage)
+                    long? receiptTime = long.TryParse(node.getattr("t"), NumberStyles.None, CultureInfo.InvariantCulture, out var parsedT) && parsedT > 0 ? parsedT : null;
+
+                    if (JidUtils.IsJidGroup(remoteJid) || JidUtils.IsJidStatusBroadcast(remoteJid))
                     {
-                        //Message Receipt Update
-                        List<MessageReceipt> messages = new List<MessageReceipt>();
-                        var t = Convert.ToInt64(node.attrs["t"]);
-                        foreach (var item in ids)
+                        if (!string.IsNullOrEmpty(participant) && receiptTime != null)
                         {
-                            var receipt = new MessageReceipt()
-                            {
-                                MessageID = item,
-                                RemoteJid = remoteJid,
-                                Status = status,
-                                Time = t
-                            };
-                            messages.Add(receipt);
+                            EmitMessageReceiptUpdates(ids, key, participant, status, receiptTime.Value);
                         }
-                        EV.Emit(EmitType.Update, messages.ToArray());
                     }
                     else
                     {
-                        List<WebMessageInfo> messages = new List<WebMessageInfo>();
+                        // the receipt time is not the message's send time, so it goes in a receipt update rather than over messageTimestamp
+                        var updates = new List<MessageUpdate>();
                         foreach (var id in ids)
                         {
-                            var message = StateReader.GetMessage(id);
-                            if (message != null)
+                            var updateKey = key.CloneWithExtras();
+                            updateKey.Id = id;
+                            var update = new MessageUpdate
                             {
-                                var model = message.ToMessageInfo();
+                                Key = updateKey,
+                                Update = new MessageUpdateModel { Key = updateKey, Status = status },
+                            };
+
+                            // legacy consumers (EV.Message.Update) receive the complete message when the store has it
+                            var stored = StateReader.GetMessage(id);
+                            if (stored != null)
+                            {
+                                var model = stored.ToMessageInfo();
                                 if (model.Status != status)
                                 {
                                     model.Status = status;
-                                    messages.Add(model);
+                                    update.Snapshot = model;
                                 }
                             }
+                            updates.Add(update);
                         }
-                        if (messages.Count > 0)
-                            EV.Emit(EmitType.Update, new MessageEventModel(MessageEventType.Update, messages.ToArray()));
-                        //Message Update
+                        EV.Emit(BaileysEvents.MessagesUpdate, (IReadOnlyList<MessageUpdate>)updates);
+
+                        if (receiptTime != null && from != null)
+                        {
+                            EmitMessageReceiptUpdates(ids, key, from, status, receiptTime.Value);
+                        }
                     }
                 }
 
@@ -987,6 +1082,40 @@ namespace BaileysCSharp.Core.Socket
             finally
             {
                 await SendMessageAckAsync(node).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>Emits <c>message-receipt.update</c> for each id: <paramref name="userJid"/> got (delivered), read or played the message at <paramref name="time"/>.</summary>
+        private void EmitMessageReceiptUpdates(IEnumerable<string> ids, MessageKey key, string userJid, WebMessageInfo.Types.Status status, long time)
+        {
+            var normalizedUser = JidUtils.JidNormalizedUser(userJid);
+            var updates = new List<MessageReceiptUpdate>();
+            foreach (var id in ids)
+            {
+                var updateKey = key.CloneWithExtras();
+                updateKey.Id = id;
+                var receipt = new UserReceipt { UserJid = normalizedUser };
+                switch (status)
+                {
+                    case WebMessageInfo.Types.Status.DeliveryAck:
+                        receipt.ReceiptTimestamp = time;
+                        break;
+                    case WebMessageInfo.Types.Status.Read:
+                        receipt.ReadTimestamp = time;
+                        break;
+                    case WebMessageInfo.Types.Status.Played:
+                        receipt.PlayedTimestamp = time;
+                        break;
+                    default:
+                        // other receipt types (server ack, ...) carry no per-user timestamp
+                        return;
+                }
+                updates.Add(new MessageReceiptUpdate(updateKey, receipt) { Status = status });
+            }
+
+            if (updates.Count > 0)
+            {
+                EV.Emit(BaileysEvents.MessageReceiptUpdate, (IReadOnlyList<MessageReceiptUpdate>)updates);
             }
         }
 
@@ -1097,7 +1226,7 @@ namespace BaileysCSharp.Core.Socket
                         if (RetryManager.HasSameBaseKey(sessionAddress, msgId, current.BaseKey))
                         {
                             Logger.Warn(new { participant, retryCount }, "base key collision on retry, forcing fresh session");
-                            await Repository.DeleteSessionAsync(participant).ConfigureAwait(false);
+                            await Repository.DeleteSessionAsync(participant, SessionScope.Default).ConfigureAwait(false);
                         }
                         RetryManager.DeleteBaseKey(sessionAddress, msgId);
                     }
@@ -1111,13 +1240,15 @@ namespace BaileysCSharp.Core.Socket
                 try
                 {
                     var hasSession = await Repository.ValidateSessionAsync(participant).ConfigureAwait(false);
-                    var decision = RetryManager.ShouldRecreateSession(participant, hasSession, MessageRetryManager.ParseRetryErrorCode(retryNode?.getattr("error")));
+                    // keyed by the canonical (LID) signal address, like the outgoing side
+                    var retrySessionKey = new ProtocolAddress(await CanonicalSessionJidAsync(participant).ConfigureAwait(false)).ToString();
+                    var decision = RetryManager.ShouldRecreateSession(retrySessionKey, hasSession, MessageRetryManager.ParseRetryErrorCode(retryNode?.getattr("error")));
                     shouldRecreateSession = decision.Recreate;
                     recreateReason = decision.Reason;
                     if (shouldRecreateSession)
                     {
                         Logger.Debug(new { participant, retryCount, reason = recreateReason }, "recreating session for outgoing retry");
-                        await Repository.DeleteSessionAsync(participant).ConfigureAwait(false);
+                        await Repository.DeleteSessionAsync(participant, SessionScope.Default).ConfigureAwait(false);
                     }
                 }
                 catch (Exception ex)
@@ -1182,8 +1313,14 @@ namespace BaileysCSharp.Core.Socket
         {
             try
             {
-                var call = CallUtils.ParseCallNode(node, CallOffers, SocketConfig.TimeProvider.GetUtcNow());
-                EV.Emit(BaileysEvents.Call, new[] { call });
+                // call events for one call are cached and emitted in arrival order, even when an offer awaits its mapping write
+                var callId = GetAllBinaryNodeChildren(node).FirstOrDefault()?.getattr("call-id") ?? "";
+                await callLocks.RunAsync(callId, async () =>
+                {
+                    var call = CallUtils.ParseCallNode(node, CallOffers, SocketConfig.TimeProvider.GetUtcNow());
+                    await ResolveCallerAsync(node, call).ConfigureAwait(false);
+                    EV.Emit(BaileysEvents.Call, new[] { call });
+                }).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -1195,11 +1332,72 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
+        private readonly ProcessingMutex callLocks = new ProcessingMutex();
+
+        /// <summary>
+        /// Baileys handleCall, LID part: an offer from a LID caller that names its phone number stores the LID/PN mapping and moves the PN
+        /// sessions to the LID (together, like a message envelope, under the LID migration lock) so a later LID-addressed message still finds
+        /// the PN session; the migration is idempotent and runs on every offer so a failed one is retried. Any other call stanza without a
+        /// <c>caller_pn</c> resolves it from the stored mapping.
+        /// </summary>
+        private async Task ResolveCallerAsync(BinaryNode node, WaCallEvent call)
+        {
+            var creatorLidUser = CallUtils.GetCreatorLidUser(node);
+            if (creatorLidUser == null) return;
+
+            if (call.Status == WaCallStatus.Offer)
+            {
+                var callerPn = call.CallerPn;
+                var callerPnUser = !string.IsNullOrEmpty(callerPn) && (JidUtils.IsPnUser(callerPn) || JidUtils.IsHostedPnUser(callerPn)) ? JidUtils.JidDecode(callerPn)?.User : null;
+                if (callerPnUser == null) return;
+
+                // mappings are stored per account, so a hosted device maps through its account LID
+                var lid = $"{creatorLidUser}@lid";
+                var pn = $"{callerPnUser}{S_WHATSAPP_NET}";
+                try
+                {
+                    await Repository.LidMigrationLocks.RunAsync($"lid-migration:{pn}", async () =>
+                    {
+                        var existingPn = await Repository.LidMapping.GetPnForLidAsync(lid).ConfigureAwait(false);
+                        if (existingPn == null || JidUtils.JidDecode(existingPn)?.User != callerPnUser)
+                        {
+                            await Repository.LidMapping.StoreLidPnMappingsAsync([new LidMapping(pn, lid)]).ConfigureAwait(false);
+                        }
+
+                        // the device-qualified caller PN, so that device's session is included
+                        await Repository.MigrateSessionAsync(callerPn!, lid).ConfigureAwait(false);
+                    }).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Debug(new { ex.Message }, "failed to store call caller LID mapping");
+                }
+            }
+            else if (string.IsNullOrEmpty(call.CallerPn))
+            {
+                try
+                {
+                    var pn = await Repository.LidMapping.GetPnForLidAsync($"{creatorLidUser}@lid").ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(pn))
+                    {
+                        call.CallerPn = JidUtils.JidNormalizedUser(pn);
+                    }
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Debug(new { ex.Message }, "failed to resolve call caller PN from LID");
+                }
+            }
+        }
+
         /// <summary>Baileys <c>rejectCall</c>: rejects an incoming call. <paramref name="callFrom"/> is the caller (<see cref="WaCallEvent.From"/>).</summary>
         public async Task RejectCall(string callId, string callFrom)
         {
             await QueryAsync(CallUtils.BuildRejectCallStanza(Creds!.Me.ID, callId, callFrom)).ConfigureAwait(false);
         }
+
+        private static bool SameUser(string? a, string? b)
+            => a != null && b != null && JidUtils.JidDecode(a)?.User is { } user && user == JidUtils.JidDecode(b)?.User;
 
         /// <summary>
         /// Baileys <c>handleMessage</c> (messages-recv.ts): when the stanza named the other address of the sender (<c>RemoteJidAlt</c> /
@@ -1221,25 +1419,57 @@ namespace BaileysCSharp.Core.Socket
 
             try
             {
-                if (JidUtils.JidDecode(alt)?.Server == "lid")
+                // H8: look up, store and migrate as one step per alt jid. Concurrent stanzas of one participant would otherwise each
+                // see a missing mapping and each migrate. The step is skipped only when the stored mapping already equals the
+                // incoming pair, so a stale mapping (the PN moved to another LID) is reconciled instead of frozen.
+                await Repository.LidMigrationLocks.RunAsync($"lid-migration:{alt}", async () =>
                 {
-                    if (await Repository.LidMapping.GetPnForLidAsync(alt).ConfigureAwait(false) == null)
+                    if (JidUtils.JidDecode(alt)?.Server == "lid")
                     {
-                        await Repository.LidMapping.StoreLidPnMappingsAsync([new LidMapping(primaryJid, alt)]).ConfigureAwait(false);
-                        await Repository.MigrateSessionAsync(primaryJid, alt).ConfigureAwait(false);
+                        // compared by user: the stored PN comes back with its device ("27..:0@s.whatsapp.net"), which would never equal the bare jid
+                        var existingPn = await Repository.LidMapping.GetPnForLidAsync(alt).ConfigureAwait(false);
+                        if (!SameUser(existingPn, primaryJid))
+                        {
+                            await Repository.LidMapping.StoreLidPnMappingsAsync([new LidMapping(primaryJid, alt)]).ConfigureAwait(false);
+                            await Repository.MigrateSessionAsync(primaryJid, alt).ConfigureAwait(false);
+                        }
                     }
-                }
-                else
-                {
-                    await Repository.LidMapping.StoreLidPnMappingsAsync([new LidMapping(alt, primaryJid)]).ConfigureAwait(false);
-                    await Repository.MigrateSessionAsync(alt, primaryJid).ConfigureAwait(false);
-                }
+                    else
+                    {
+                        // local lookup only: an unknown PN is simply stored below, no network round trip per message
+                        var existingLid = await Repository.LidMapping.GetLidForPnAsync(alt, useUSync: false).ConfigureAwait(false);
+                        if (!SameUser(existingLid, primaryJid))
+                        {
+                            await Repository.LidMapping.StoreLidPnMappingsAsync([new LidMapping(alt, primaryJid)]).ConfigureAwait(false);
+                            await Repository.MigrateSessionAsync(alt, primaryJid).ConfigureAwait(false);
+                        }
+                    }
+                }).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 Logger.Warn(new { ex.Message, alt, primaryJid }, "failed to store LID mapping from message key");
             }
         }
+
+        /// <summary>
+        /// Baileys <c>handleStatus</c>: a <c>&lt;status&gt;</c> stanza is only valid from status@broadcast, a group or a newsletter (anything else is
+        /// nacked with <see cref="NackReasons.ParsingError"/>, <c>&lt;ack class="status" error="487"/&gt;</c>); otherwise it is handled like a message
+        /// (decoded with a status kind, answered with a <c>class="status"</c> receipt).
+        /// </summary>
+        private async Task HandleStatus(BinaryNode node)
+        {
+            var from = node.getattr("from");
+            if (string.IsNullOrEmpty(from) || (!JidUtils.IsJidStatusBroadcast(from) && !JidUtils.IsJidGroup(from) && !JidUtils.IsJidNewsletter(from)))
+            {
+                await SendMessageAckAsync(node, NackReasons.ParsingError).ConfigureAwait(false);
+                return;
+            }
+
+            await HandleMessage(node).ConfigureAwait(false);
+        }
+
+        private int StatusSessionMode => SocketConfig.GetStatusSessionMode?.Invoke() ?? 1;
 
         private async Task HandleMessage(BinaryNode node)
         {
@@ -1256,7 +1486,8 @@ namespace BaileysCSharp.Core.Socket
             var acked = false;
             try
             {
-                var msg = MessageDecoder.DecryptMessageNode(node, Creds.Me.ID, Creds.Me.LID, Repository, Logger);
+                var statusSessionMode = StatusSessionMode;
+                var msg = MessageDecoder.DecryptMessageNode(node, Creds.Me.ID, Creds.Me.LID, Repository, Logger, statusSessionMode);
 
                 await StoreAltMappingFromKeyAsync(msg.Msg.Key).ConfigureAwait(false);
 
@@ -1315,8 +1546,8 @@ namespace BaileysCSharp.Core.Socket
                         }
                         else
                         {
-                            // skip retry for expired status messages (>24h old)
-                            if (JidUtils.IsJidStatusBroadcast(msgKey.RemoteJid) && messageAge > StatusExpirySeconds)
+                            // skip retry for expired status messages (>24h old), group status addons included
+                            if ((msg.StatusKind is StatusKinds.Personal or StatusKinds.Group || msg.IsGroupStatus) && messageAge > StatusExpirySeconds)
                             {
                                 Logger.Debug(new { msgId = msgKey.Id, messageAge, remoteJid = msgKey.RemoteJid }, "skipping retry for expired status message");
                                 acked = true;
@@ -1337,7 +1568,7 @@ namespace BaileysCSharp.Core.Socket
                                         return;
                                     }
 
-                                    await SendRetryRequest(node, encNode == null).ConfigureAwait(false);
+                                    await SendRetryRequest(node, encNode == null, statusSessionMode, msg.StatusKind).ConfigureAwait(false);
                                     if (SocketConfig.RetryRequestDelayMs > 0)
                                     {
                                         await Task.Delay(TimeSpan.FromMilliseconds(SocketConfig.RetryRequestDelayMs), SocketConfig.TimeProvider).ConfigureAwait(false);
@@ -1379,7 +1610,10 @@ namespace BaileysCSharp.Core.Socket
 
                             // the receipt answers the stanza (as in Baileys no separate ack is sent)
                             acked = true;
-                            await SendReceiptAsync(msgKey.RemoteJid, participant, type, msgKey.Id!).ConfigureAwait(false);
+                            // WAWebDeliveryReceiptClassUtils: personal and channel statuses, and group statuses flagged on the stanza, get
+                            // class="status"; a wrapped post in a plain <message> gets no class
+                            var receiptClass = msg.StatusKind is StatusKinds.Personal or StatusKinds.Channel || MessageDecoder.IsGroupStatusStanza(node) ? "status" : null;
+                            await SendReceipt(msgKey.RemoteJid, participant, [msgKey.Id!], type, receiptClass).ConfigureAwait(false);
 
                             var isAnyHistoryMsg = HistoryUtil.GetHistoryMsg(msg.Msg.Message);
                             if (isAnyHistoryMsg != null)
@@ -1442,22 +1676,45 @@ namespace BaileysCSharp.Core.Socket
             => SendReceipt(jid, participant, messageIds, type);
 
         /// <summary>
+        /// A PN session jid canonicalised to its LID with a local-only lookup (Baileys <c>getLIDForPN(pn, { useUSync: false })</c>), so the
+        /// recreate throttle treats both addresses of one device as one. Other jids and PNs without a known LID are returned unchanged.
+        /// </summary>
+        internal async Task<string> CanonicalSessionJidAsync(string jid)
+        {
+            if (!JidUtils.IsPnUser(jid) && !JidUtils.IsHostedPnUser(jid)) return jid;
+            return await Repository.LidMapping.GetLidForPnAsync(jid, useUSync: false).ConfigureAwait(false) ?? jid;
+        }
+
+        /// <summary>
         /// Baileys <c>sendRetryRequest</c>: asks the sender to re-send a message we could not decrypt. Bounded by the retry counter of
         /// <see cref="RetryManager"/>; from the second request on (or when forced) the receipt carries a fresh pre-key bundle.
         /// </summary>
-        private async Task SendRetryRequest(BinaryNode node, bool forceIncludeKeys = false)
+        private async Task SendRetryRequest(BinaryNode node, bool forceIncludeKeys = false, int? statusSessionMode = null, string? decodedStatusKind = null)
         {
+            var mode = statusSessionMode ?? StatusSessionMode;
+            // the session is with the author of the message (the participant of a group or status), not with node.from (the group)
+            var decoded = MessageDecoder.DecryptMessageNode(node, Creds.Me.ID, Creds.Me.LID, Repository, Logger, mode);
+            var sessionJid = decoded.Author;
+            var statusKind = decodedStatusKind ?? decoded.StatusKind;
+            var msgKey = decoded.Msg.Key!;
             var msgId = node.attrs["id"];
 
-            if (RetryManager.HasExceededMaxRetries(msgId))
+            // atomic check and increment (Baileys tryIncrement): parallel requests for a message cannot both pass the limit check
+            var (proceed, attemptCount) = RetryManager.TryIncrement(msgId);
+            if (!proceed)
             {
-                Logger.Debug(new { msgId }, "reached retry limit, clearing");
+                Logger.Debug(new { msgId, count = attemptCount }, "reached retry limit, clearing");
                 RetryManager.MarkRetryFailed(msgId);
                 return;
             }
 
-            var retryCount = RetryManager.IncrementRetryCount(msgId);
+            // a stable participant: participant-less stanzas must not collapse into one bucket
+            var retryCacheKey = MessageRetryManager.RetryCacheKey(msgId, msgKey.Participant, msgKey.RemoteJid, node.getattr("from"));
+            RetryManager.SetRetryRequestCount(retryCacheKey, attemptCount);
+            var retryCount = RetryManager.GetRetryRequestCount(retryCacheKey) is > 0 and var recorded ? recorded : 1;
+
             var fromJid = node.attrs["from"];
+            var sessionScope = MessageDecoder.GetStatusSessionScope(node, mode);
 
             // Check if we should recreate the session
             var shouldRecreateSession = false;
@@ -1465,14 +1722,17 @@ namespace BaileysCSharp.Core.Socket
             {
                 try
                 {
-                    var hasSession = await Repository.ValidateSessionAsync(fromJid).ConfigureAwait(false);
-                    var result = RetryManager.ShouldRecreateSession(fromJid, hasSession);
+                    var hasSession = await Repository.ValidateSessionAsync(sessionJid, sessionScope).ConfigureAwait(false);
+                    // the throttle is keyed by signal address, so a PN and its LID share one entry; the status ratchet has its own
+                    var canonicalSessionJid = await CanonicalSessionJidAsync(sessionJid).ConfigureAwait(false);
+                    var retrySessionKey = new ProtocolAddress(canonicalSessionJid).ToString() + (sessionScope == SessionScope.Status ? SignalStorage.StatusSessionSuffix : "");
+                    var result = RetryManager.ShouldRecreateSession(retrySessionKey, hasSession);
                     shouldRecreateSession = result.Recreate;
                     if (shouldRecreateSession)
                     {
                         Logger.Debug(new { fromJid, retryCount, reason = result.Reason }, "recreating session for retry");
-                        // delete the existing session to force recreation
-                        await Repository.DeleteSessionAsync(fromJid).ConfigureAwait(false);
+                        // delete only the session of this author (and ratchet) to force recreation
+                        await Repository.DeleteSessionAsync(sessionJid, sessionScope).ConfigureAwait(false);
                         forceIncludeKeys = true;
                     }
                 }
@@ -1485,7 +1745,7 @@ namespace BaileysCSharp.Core.Socket
             if (retryCount <= 2)
             {
                 // ask our phone for the message as well, after a delay (whatsmeow does the same)
-                var phoneRequestKey = MessageDecoder.DecryptMessageNode(node, Creds.Me.ID, Creds.Me.LID, Repository, Logger).Msg.Key!;
+                var phoneRequestKey = msgKey;
 
                 RetryManager.SchedulePhoneRequest(msgId, async () =>
                 {
@@ -1506,7 +1766,7 @@ namespace BaileysCSharp.Core.Socket
             // generating the pre-key and sending the receipt happen in one key-store transaction (Baileys sendRetryRequest)
             await Keys.TransactionAsync(async () =>
             {
-                var receipt = RetryReceipt.Build(node, retryCount, Creds.RegistrationId);
+                var receipt = RetryReceipt.Build(node, retryCount, Creds.RegistrationId, statusKind != null ? "status" : null);
 
                 if (retryCount > 1 || forceIncludeKeys || shouldRecreateSession)
                 {

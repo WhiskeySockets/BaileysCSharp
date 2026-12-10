@@ -6,6 +6,7 @@ namespace BaileysCSharp.Core.Utils
     public static class OfflineNodeTypes
     {
         public const string Message = "message";
+        public const string Status = "status";
         public const string Call = "call";
         public const string Receipt = "receipt";
         public const string Notification = "notification";

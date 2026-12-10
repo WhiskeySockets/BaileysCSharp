@@ -16,11 +16,32 @@ namespace BaileysCSharp.Core.Types.Messages
         /// </summary>
         public WebMessageInfo? Snapshot { get; set; }
 
-        public static MessageUpdate FromRevoke(WebMessageInfo message, Message.Types.ProtocolMessage protocolMsg)
+        /// <summary>
+        /// The revoked message's key from our side (Baileys <c>getRevokedMessageKey</c>). The revoke carries it from the revoker's side: an admin
+        /// revoke names the original sender as <c>participant</c> (then <c>fromMe</c> is whether that is us, as PN or LID), otherwise the revoker
+        /// is the sender and the key is the revoke's own with the revoked id.
+        /// </summary>
+        public static MessageKey GetRevokedMessageKey(MessageKey revokeKey, MessageKey targetKey, string? meId, string? meLid)
+        {
+            var sender = targetKey.Participant;
+            var revoker = !string.IsNullOrEmpty(revokeKey.Participant) ? revokeKey.Participant : revokeKey.RemoteJid;
+            if (!string.IsNullOrEmpty(sender) && !Utils.JidUtils.AreJidsSameUser(sender, revoker))
+            {
+                var isMe = (!string.IsNullOrEmpty(meId) && Utils.JidUtils.AreJidsSameUser(sender, meId))
+                    || (!string.IsNullOrEmpty(meLid) && Utils.JidUtils.AreJidsSameUser(sender, meLid));
+                return new MessageKey { RemoteJid = revokeKey.RemoteJid, Id = targetKey.Id, FromMe = isMe, Participant = sender };
+            }
+
+            var key = revokeKey.CloneWithExtras();
+            key.Id = targetKey.Id;
+            return key;
+        }
+
+        public static MessageUpdate FromRevoke(WebMessageInfo message, Message.Types.ProtocolMessage protocolMsg, string? meId = null, string? meLid = null)
         {
             var result = new MessageUpdate();
-            result.Key = message.Key;
-            result.Key.Id = protocolMsg.Key.Id;
+            // never the revoke message's own key object: its id stays the id of the revoke
+            result.Key = GetRevokedMessageKey(message.Key, protocolMsg.Key, meId, meLid);
 
             result.Update = new MessageUpdateModel();
             result.Update.Message = null;

@@ -19,6 +19,9 @@ namespace Proto
 
         public string? ParticipantUsername { get; set; }
 
+        /// <summary>Baileys <c>server_id</c>: the server id of a newsletter (channel) message.</summary>
+        public string? ServerId { get; set; }
+
         /// <summary><see cref="Clone"/> plus the non-wire fields it does not copy.</summary>
         public MessageKey CloneWithExtras()
         {
@@ -28,6 +31,7 @@ namespace Proto
             clone.AddressingMode = AddressingMode;
             clone.RemoteJidUsername = RemoteJidUsername;
             clone.ParticipantUsername = ParticipantUsername;
+            clone.ServerId = ServerId;
             return clone;
         }
     }

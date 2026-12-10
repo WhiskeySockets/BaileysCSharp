@@ -63,13 +63,22 @@ namespace BaileysCSharp.Core.Utils
         public required ILogger Logger { get; init; }
         /// <summary>Invoked right before the session refresh (fire-and-forget side effects such as tctoken re-issuance); must not throw.</summary>
         public Action<string>? OnBeforeSessionRefresh { get; init; }
+        /// <summary>
+        /// Jids whose session refresh is running (Baileys <c>inFlightRefreshes</c>, M11): a notification for a jid still being refreshed is
+        /// skipped as <see cref="IdentityChangeAction.Debounced"/>, even when the debounce TTL has elapsed. Optional: when omitted one set is kept per
+        /// <see cref="DebounceCache"/> (already per socket).
+        /// </summary>
+        public ISet<string>? InFlightRefreshes { get; init; }
     }
 
     /// <summary>Baileys <c>Utils/identity-change-handler.ts</c>: reaction to an <c>encrypt</c> notification carrying an <c>identity</c> child.</summary>
     public static class IdentityChangeHandler
     {
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IdentityDebounceCache, HashSet<string>> InFlightByDebounceCache = new();
+
         public static async Task<IdentityChangeResult> HandleAsync(BinaryNode node, IdentityChangeContext ctx)
         {
+            var inFlightRefreshes = ctx.InFlightRefreshes ?? InFlightByDebounceCache.GetValue(ctx.DebounceCache, _ => new HashSet<string>());
             var from = node.getattr("from");
             if (string.IsNullOrEmpty(from))
             {
@@ -104,6 +113,16 @@ namespace BaileysCSharp.Core.Utils
                 return new IdentityChangeResult(IdentityChangeAction.Debounced);
             }
 
+            // M11: even when the debounce TTL elapsed, a previous refresh of this jid may still be running; skip instead of racing it.
+            // Reported as Debounced like Baileys (a new variant would break exhaustive switches of callers).
+            bool refreshing;
+            lock (inFlightRefreshes) refreshing = inFlightRefreshes.Contains(from);
+            if (refreshing)
+            {
+                ctx.Logger.Debug(new { jid = from }, "skipping identity assert (refresh already in flight)");
+                return new IdentityChangeResult(IdentityChangeAction.Debounced);
+            }
+
             ctx.DebounceCache.Set(from);
 
             var isOfflineNotification = !string.IsNullOrEmpty(node.getattr("offline"));
@@ -125,6 +144,7 @@ namespace BaileysCSharp.Core.Utils
 
             ctx.OnBeforeSessionRefresh?.Invoke(from);
 
+            lock (inFlightRefreshes) inFlightRefreshes.Add(from);
             try
             {
                 await ctx.AssertSessions([from], true).ConfigureAwait(false);
@@ -134,6 +154,10 @@ namespace BaileysCSharp.Core.Utils
             {
                 ctx.Logger.Warn(new { ex.Message, jid = from }, "failed to assert sessions after identity change");
                 return new IdentityChangeResult(IdentityChangeAction.SessionRefreshFailed, Error: ex);
+            }
+            finally
+            {
+                lock (inFlightRefreshes) inFlightRefreshes.Remove(from);
             }
         }
     }

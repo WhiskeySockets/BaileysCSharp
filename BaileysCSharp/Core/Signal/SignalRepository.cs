@@ -23,6 +23,7 @@ namespace BaileysCSharp.Core.Signal
         public void Dispose()
         {
             _migratedSessions.Clear();
+            LidMigrationLocks.Dispose();
             LidMapping.Dispose();
         }
 
@@ -30,6 +31,12 @@ namespace BaileysCSharp.Core.Signal
 
         /// <summary>PN to LID mapping (Baileys <c>lidMapping</c>); the storage layer resolves PN session addresses through it.</summary>
         public LidMappingStore LidMapping { get; }
+
+        /// <summary>
+        /// Keyed lock around the "look up, store, migrate" sequence of a LID/PN mapping (Baileys <c>lidMigrationLocks</c>, H8): two parallel
+        /// stanzas of one sender would otherwise both see a missing mapping and both migrate. Keys are <c>lid-migration:{jid}</c>.
+        /// </summary>
+        public ProcessingMutex LidMigrationLocks { get; } = new ProcessingMutex();
 
         private readonly ILogger _logger;
         // devices ("user.device") whose PN session was already moved to the LID address (Baileys migratedSessionCache)
@@ -75,13 +82,14 @@ namespace BaileysCSharp.Core.Signal
                 devices.Add(fromDeviceStr);
 
             var uncached = devices.Where(d => !_migratedSessions.ContainsKey($"{user}.{d}")).ToList();
-            var sessionIds = uncached.Select(d => $"{user}.{d}").ToList();
+            // the chat row and the status row of a device are separate rows and each moves on its own (Baileys migrateSession)
+            var sessionIds = uncached.SelectMany(d => new[] { $"{user}.{d}", SignalStorage.SessionRowId($"{user}.{d}", SessionScope.Status) }).ToList();
             var existing = await Keys.GetAsync(SignalKeyTypes.Session, sessionIds).ConfigureAwait(false);
 
             var deviceJids = new List<string>();
             foreach (var device in uncached)
             {
-                if (!existing.ContainsKey($"{user}.{device}")) continue;
+                if (!existing.ContainsKey($"{user}.{device}") && !existing.ContainsKey(SignalStorage.SessionRowId($"{user}.{device}", SessionScope.Status))) continue;
                 if (!int.TryParse(device, out var deviceNum)) continue;
 
                 var jid = deviceNum == 0 ? $"{user}@s.whatsapp.net" : $"{user}:{deviceNum}@s.whatsapp.net";
@@ -102,31 +110,38 @@ namespace BaileysCSharp.Core.Signal
                         FromAddr: new ProtocolAddress(jid).ToString(), ToAddr: new ProtocolAddress(lidWithDevice).ToString());
                 }).ToList();
 
-                var pnSessions = await Keys.GetAsync(SignalKeyTypes.Session, ops.Select(o => o.FromAddr).Distinct().ToList()).ConfigureAwait(false);
-
-                var updates = new SignalDataSet();
-                var migrated = 0;
-                var migratedOps = new List<(string PnUser, uint DeviceId, string FromAddr, string ToAddr)>();
+                var rows = new List<(string From, string To, uint DeviceId)>();
                 foreach (var op in ops)
                 {
-                    if (pnSessions.TryGetValue(op.FromAddr, out var session) && session.HaveOpenSession())
+                    foreach (var scope in new[] { SessionScope.Default, SessionScope.Status })
                     {
-                        updates.Set(SignalKeyTypes.Session, op.ToAddr, session);
-                        updates.Set(SignalKeyTypes.Session, op.FromAddr, null);
-                        migrated++;
-                        migratedOps.Add(op);
+                        rows.Add((SignalStorage.SessionRowId(op.FromAddr, scope), SignalStorage.SessionRowId(op.ToAddr, scope), op.DeviceId));
+                    }
+                }
+
+                var pnSessions = await Keys.GetAsync(SignalKeyTypes.Session, rows.Select(r => r.From).Distinct().ToList()).ConfigureAwait(false);
+
+                var updates = new SignalDataSet();
+                var migratedDevices = new HashSet<uint>();
+                foreach (var row in rows)
+                {
+                    if (pnSessions.TryGetValue(row.From, out var session) && session.HaveOpenSession())
+                    {
+                        updates.Set(SignalKeyTypes.Session, row.To, session);
+                        updates.Set(SignalKeyTypes.Session, row.From, null);
+                        migratedDevices.Add(row.DeviceId);
                     }
                 }
 
                 if (!updates.IsEmpty)
                 {
                     await Keys.SetAsync(updates).ConfigureAwait(false);
-                    _logger.Debug(new { migratedSessions = migrated }, "bulk session migration complete");
-                    foreach (var op in migratedOps)
-                        _migratedSessions[$"{op.PnUser}.{op.DeviceId}"] = true;
+                    _logger.Debug(new { migratedSessions = migratedDevices.Count }, "bulk session migration complete");
+                    foreach (var deviceId in migratedDevices)
+                        _migratedSessions[$"{user}.{deviceId}"] = true;
                 }
 
-                return new MigrateSessionResult(migrated, ops.Count - migrated, ops.Count);
+                return new MigrateSessionResult(migratedDevices.Count, ops.Count - migratedDevices.Count, ops.Count);
             }, $"migrate-{deviceJids.Count}-sessions-{toUser}").ConfigureAwait(false);
         }
         public AuthenticationState Auth { get; }
@@ -169,10 +184,11 @@ namespace BaileysCSharp.Core.Signal
             }
         }
 
-        public async Task<byte[]> DecryptMessageAsync(string user, string type, byte[] ciphertext)
+        /// <param name="scope">The ratchet to decrypt with; <see cref="SessionScope.Status"/> reads the separate <c>{address}_status</c> row (Baileys <c>sessionScope</c>).</param>
+        public async Task<byte[]> DecryptMessageAsync(string user, string type, byte[] ciphertext, SessionScope scope = SessionScope.Default)
         {
             var addr = new ProtocolAddress(user);
-            var session = new SessionCipher(Storage, addr);
+            var session = new SessionCipher(Storage.ForScope(scope), addr);
 
             // Baileys: save the sender's identity key before decrypting (outside the transaction) to detect identity changes
             if (type == "pkmsg")
@@ -221,12 +237,12 @@ namespace BaileysCSharp.Core.Signal
             return (open.RegistrationId, open.IndexInfo.BaseKey);
         }
 
-        /// <summary>Baileys <c>validateSession</c>: true when an open session with <paramref name="jid"/> exists.</summary>
-        public async Task<bool> ValidateSessionAsync(string jid)
+        /// <summary>Baileys <c>validateSession</c>: true when an open session with <paramref name="jid"/> exists in <paramref name="scope"/>.</summary>
+        public async Task<bool> ValidateSessionAsync(string jid, SessionScope scope = SessionScope.Default)
         {
             try
             {
-                var record = await Storage.LoadSessionAsync(new ProtocolAddress(jid)).ConfigureAwait(false);
+                var record = await Storage.ForScope(scope).LoadSessionAsync(new ProtocolAddress(jid)).ConfigureAwait(false);
                 return record?.GetOpenSession() != null;
             }
             catch (Exception)
@@ -235,20 +251,39 @@ namespace BaileysCSharp.Core.Signal
             }
         }
 
-        /// <summary>Deletes the stored session with <paramref name="jid"/> so the next send/retry builds a fresh one.</summary>
-        public Task DeleteSessionAsync(string jid)
+        /// <summary>
+        /// Deletes the stored session with <paramref name="jid"/> so the next send/retry builds a fresh one. Without a <paramref name="scope"/>
+        /// both ratchets go (callers reset a device, not one channel); an explicit scope clears only that row (Baileys <c>deleteSession</c>).
+        /// </summary>
+        public Task DeleteSessionAsync(string jid, SessionScope? scope = null) => DeleteSessionsAsync([jid], scope);
+
+        /// <summary>Baileys <c>deleteSession(jids, scope)</c>: the rows of each jid's wire address (a PN with a known LID resolves to the LID address).</summary>
+        public async Task DeleteSessionsAsync(IEnumerable<string> jids, SessionScope? scope = null)
         {
-            // like Baileys the exact address is deleted (no LID resolution); a session still under the pre-Baileys naming goes with it
-            var id = new ProtocolAddress(jid).ToString();
-            var set = new SignalDataSet().Set(SignalKeyTypes.Session, id, null);
-            if (SignalStorage.LegacyAddressId(id) is { } legacy) set.Set(SignalKeyTypes.Session, legacy, null);
-            return Keys.SetAsync(set).AsTask();
+            var set = new SignalDataSet();
+            foreach (var jid in jids)
+            {
+                var id = await Storage.ResolveLidSignalAddressAsync(new ProtocolAddress(jid).ToString()).ConfigureAwait(false);
+                if (scope != SessionScope.Status)
+                {
+                    set.Set(SignalKeyTypes.Session, id, null);
+                    // a session still under the pre-Baileys naming goes with it
+                    if (SignalStorage.LegacyAddressId(id) is { } legacy) set.Set(SignalKeyTypes.Session, legacy, null);
+                }
+                if (scope != SessionScope.Default)
+                {
+                    set.Set(SignalKeyTypes.Session, SignalStorage.SessionRowId(id, SessionScope.Status), null);
+                }
+            }
+
+            if (set.IsEmpty) return;
+            await Keys.SetAsync(set).ConfigureAwait(false);
         }
 
-        internal Task InjectE2ESessionAsync(string jid, E2ESession session)
+        internal Task InjectE2ESessionAsync(string jid, E2ESession session, SessionScope scope = SessionScope.Default)
         {
             var addr = new ProtocolAddress(jid);
-            var sessionBuilder = new SessionBuilder(Storage, addr);
+            var sessionBuilder = new SessionBuilder(Storage.ForScope(scope), addr);
             return Keys.TransactionAsync(() => sessionBuilder.InitOutGoingAsync(session), jid);
         }
 
