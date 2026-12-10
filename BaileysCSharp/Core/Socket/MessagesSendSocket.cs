@@ -1,6 +1,7 @@
 ﻿using Proto;
 using System.Diagnostics.CodeAnalysis;
 using BaileysCSharp.Core.Auth;
+using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Signal.Group;
 using BaileysCSharp.Core.Signal;
@@ -378,7 +379,7 @@ namespace BaileysCSharp.Core.Socket
         }
 
 
-        protected async Task<MediaUploadResult> WaUploadToServer(Stream stream, MediaUploadOptions options)
+        protected virtual async Task<MediaUploadResult> WaUploadToServer(Stream stream, MediaUploadOptions options)
         {
             return await MediaMessageUtil.GetWAUploadToServer(SocketConfig, stream, options, RefreshMediaConn);
         }
@@ -400,12 +401,14 @@ namespace BaileysCSharp.Core.Socket
             });
         }
 
-
         /// <summary>
-        /// Sends a message to a newsletter (channel). Baileys' <c>sendMessage</c> relays newsletter messages in the same path; C# keeps a
-        /// separate entry point (<see cref="SendMessage"/> rejects newsletter jids). Lives here because it relays and upserts the message.
+        /// Sends a message to a newsletter (channel): text, media (uploaded unencrypted, no media key), a poll, an edit of a text post or a delete.
+        /// Baileys' <c>sendMessage</c> relays newsletter messages in the same path; C# keeps a separate entry point (<see cref="SendMessage"/> rejects
+        /// newsletter jids). A post returns its message (its <c>Key.ServerId</c> is set when the ack was awaited, see
+        /// <see cref="NewsletterSendOptions.AwaitServerAck"/>); an edit or delete waits for the ack (<see cref="Boom"/> 408 when none comes,
+        /// "Server rejected the message" when the ack carries an error) and returns the protocol message.
         /// </summary>
-        public async Task<WebMessageInfo?> SendNewsletterMessage(string jid, INewsletterMessageContent content)
+        public async Task<WebMessageInfo?> SendNewsletterMessage(string jid, INewsletterMessageContent content, NewsletterSendOptions? options = null)
         {
             var decoded = JidUtils.JidDecode(jid);
             if (decoded?.Server != "newsletter")
@@ -413,36 +416,274 @@ namespace BaileysCSharp.Core.Socket
                 throw new Exception($"{decoded?.Server} not supported");
             }
 
+            options ??= new NewsletterSendOptions();
+            var mutation = NewsletterMutation.None;
+            var relayId = options.MessageId ?? GenerateMessageID();
+            Message payload;
+            Message relayMessage;
+            switch (content)
+            {
+                case NewsletterTextMessage text:
+                    payload = relayMessage = new Message { ExtendedTextMessage = new Message.Types.ExtendedTextMessage { Text = text.Text } };
+                    break;
+                case NewsletterMediaMessage media:
+                    payload = relayMessage = await NewsletterMessageUtil.PrepareMediaAsync(media, WaUploadToServer, options.MediaUploadTimeoutMs, Logger).ConfigureAwait(false);
+                    break;
+                case NewsletterPollMessage poll:
+                    payload = relayMessage = NewsletterMessageUtil.BuildPoll(poll);
+                    break;
+                case NewsletterEditMessage edit:
+                {
+                    ValidateNewsletterMutation(jid, edit.Key, revoke: false);
+                    var edited = new Message { ExtendedTextMessage = new Message.Types.ExtendedTextMessage { Text = edit.Text } };
+                    payload = new Message
+                    {
+                        ProtocolMessage = new Message.Types.ProtocolMessage
+                        {
+                            Key = edit.Key,
+                            Type = Message.Types.ProtocolMessage.Types.Type.MessageEdit,
+                            EditedMessage = edited,
+                            TimestampMs = SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeMilliseconds(),
+                        },
+                    };
+                    // the channel RPC addresses the original client id and carries the edited payload directly
+                    relayMessage = edited;
+                    relayId = edit.Key.Id;
+                    mutation = NewsletterMutation.Edit;
+                    break;
+                }
+                case NewsletterRevokeMessage revoke:
+                    ValidateNewsletterMutation(jid, revoke.Key, revoke: true);
+                    payload = new Message { ProtocolMessage = new Message.Types.ProtocolMessage { Key = revoke.Key, Type = Message.Types.ProtocolMessage.Types.Type.Revoke } };
+                    relayMessage = new Message();
+                    relayId = revoke.Key.Id;
+                    mutation = NewsletterMutation.Revoke;
+                    break;
+                default:
+                    throw new Boom($"Unsupported newsletter content {content?.GetType().Name}", new BoomData(400));
+            }
+
             var fullMsg = new WebMessageInfo()
             {
-                Message = new Message() { },
+                Message = payload,
+                MessageTimestamp = (ulong)SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds(),
+                Status = WebMessageInfo.Types.Status.Pending,
                 Key = new MessageKey()
                 {
                     FromMe = true,
                     RemoteJid = jid,
                     Participant = Creds.Me.ID,
-                    Id = GenerateMessageID()
+                    // an edit or delete is its own message; the relay uses the id of the post
+                    Id = mutation == NewsletterMutation.None ? relayId : GenerateMessageID()
                 }
             };
 
-            if (content is NewsletterTextMessage text)
+            await RelayMessage(jid, relayMessage, new MessageRelayOptions()
             {
-                fullMsg.Message.ExtendedTextMessage = new Message.Types.ExtendedTextMessage()
-                {
-                    Text = text.Text,
-                };
-            }
-
-            await RelayMessage(jid, fullMsg.Message, new MessageRelayOptions()
-            {
-                MessageID = fullMsg.Key.Id,
-            });
+                MessageID = relayId,
+                NewsletterSubscriberOnly = options.SubscriberOnly,
+                NewsletterMutation = mutation,
+                NewsletterMessage = mutation == NewsletterMutation.None ? fullMsg : null,
+                AwaitServerAck = options.AwaitServerAck,
+            }).ConfigureAwait(false);
 
             if (SocketConfig.EmitOwnEvents)
             {
                 await UpsertMessage(fullMsg, MessageEventType.Append);
             }
             return fullMsg;
+        }
+
+        /// <summary>The checks Baileys <c>sendMessage</c> makes before a channel edit or delete: the key names this channel and the original id; a delete needs the server id.</summary>
+        private void ValidateNewsletterMutation(string jid, MessageKey key, bool revoke)
+        {
+            if (!string.IsNullOrEmpty(key.RemoteJid) && JidNormalizedUser(key.RemoteJid) != JidNormalizedUser(jid))
+            {
+                throw new Boom("Channel mutation key must match the destination channel", new BoomData(400));
+            }
+
+            if (string.IsNullOrEmpty(key.Id))
+            {
+                throw new Boom("Channel edits and deletes require the original message ID", new BoomData(400));
+            }
+
+            if (revoke && string.IsNullOrEmpty(key.ServerId) && NewsletterServerIds.Get(PendingMessageAcks.Key(jid, key.Id)) == null)
+            {
+                throw new Boom("Channel deletes require the original server ID (server_id). Wait for the ACK or use the key from messages.update.", new BoomData(400));
+            }
+        }
+
+        /// <summary>The media payload of a channel message (what an upload handle is registered for).</summary>
+        private static object? NewsletterMediaPayload(Message m)
+            => (object?)m.ImageMessage ?? (object?)m.VideoMessage ?? (object?)m.PtvMessage ?? (object?)m.AudioMessage ?? (object?)m.DocumentMessage ?? m.StickerMessage;
+
+        /// <summary>
+        /// Baileys <c>relayMessage</c> newsletter branch: the unencrypted message in a <c>&lt;plaintext&gt;</c> node, no sessions or devices. An edit or
+        /// delete (and a post with <see cref="IMessageRelayOptions.AwaitServerAck"/>) waits for the ack and puts the <c>server_id</c> on
+        /// <see cref="IMessageRelayOptions.NewsletterMessage"/>.
+        /// </summary>
+        private async Task RelayNewsletterMessage(string jid, Message message, IMessageRelayOptions options)
+        {
+            var mutation = options.NewsletterMutation;
+            var originalPayload = NewsletterMediaPayload(NormalizeMessageContent(message) ?? message);
+            var patched = mutation == NewsletterMutation.Revoke ? new Message() : SocketConfig.PatchMessageBeforeSending(message, []);
+            var normalized = NormalizeMessageContent(patched) ?? patched;
+            var mediaType = mutation == NewsletterMutation.Edit && !string.IsNullOrWhiteSpace(normalized.ExtendedTextMessage?.MatchedText)
+                ? "url"
+                : normalized.PtvMessage != null ? "ptv" : GetMediaType(normalized);
+
+            // a hook can clone a media payload or replace its upload in place, so the handle is used only while the sent payload still points at its upload
+            var payload = NewsletterMediaPayload(normalized);
+            var entry = NewsletterMediaHandles.Get(payload) ?? NewsletterMediaHandles.Get(originalPayload);
+            var handle = entry != null && payload != null && NewsletterMediaHandles.IsSameUpload(entry, payload) ? entry.Handle : null;
+
+            var messageType = normalized.ReactionMessage != null || normalized.EncReactionMessage != null ? "reaction" : normalized.EventMessage != null ? "event" : "text";
+            var stanza = NewsletterMessageUtil.BuildStanza(jid, options.MessageID, patched, mutation, options.NewsletterSubscriberOnly, mediaType, handle, options.AdditionalAttributes, messageType);
+
+            Logger.Debug(new { msgId = options.MessageID }, $"sending newsletter message to {jid}");
+            var trackParentAck = mutation == NewsletterMutation.None && !(options.AdditionalAttributes?.ContainsKey("edit") ?? false);
+            var serverId = await SendWithAckTracking(stanza, mutation != NewsletterMutation.None, trackParentAck, options.AwaitServerAck).ConfigureAwait(false);
+            if (!string.IsNullOrEmpty(serverId) && options.NewsletterMessage != null)
+            {
+                options.NewsletterMessage.Key.ServerId = serverId;
+                options.NewsletterMessage.Status = WebMessageInfo.Types.Status.ServerAck;
+            }
+        }
+
+        private static Boom AckTimedOut(bool newsletter)
+            => new(newsletter ? "Timed out waiting for a channel acknowledgement" : "Timed out waiting for a message acknowledgement", new BoomData(DisconnectReason.TimedOut));
+
+        /// <summary>
+        /// Baileys <c>waitForAck</c>: waits (<see cref="SocketConfig.DefaultQueryTimeoutMs"/>, none when 0) for the pending ack. A timeout is a
+        /// <see cref="Boom"/> 408, a closed connection its error, an ack with an <c>error</c> "Server rejected the message".
+        /// </summary>
+        private async Task WaitForAck(PendingMessageAck entry, bool newsletter)
+        {
+            var timeout = SocketConfig.DefaultQueryTimeoutMs;
+            PendingAckResult result;
+            try
+            {
+                result = timeout > 0
+                    ? await entry.Result.WaitAsync(TimeSpan.FromMilliseconds(timeout), SocketConfig.TimeProvider).ConfigureAwait(false)
+                    : await entry.Result.ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                throw AckTimedOut(newsletter);
+            }
+
+            if (result.Error != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(result.Error).Throw();
+            }
+
+            if (result.Ack == null)
+            {
+                throw AckTimedOut(newsletter);
+            }
+
+            AssertNodeErrorFree(result.Ack);
+            var error = result.Ack.getattr("error");
+            if (!string.IsNullOrEmpty(error))
+            {
+                throw new Boom("Server rejected the message", new BoomData(int.TryParse(error, out var code) && code != 0 ? code : 502));
+            }
+        }
+
+        /// <summary>
+        /// Baileys <c>sendWithAckTracking</c>: registers the pending ack (by chat and id) before the stanza goes out so the ack cannot be missed. An edit
+        /// or delete (<paramref name="mutation"/>), or any send with <paramref name="awaitAck"/>, waits for the ack; a post only lets the receive side
+        /// complete it. Returns the <c>server_id</c> of the ack when it was already there. The entry ends with its ack, the closed connection or after
+        /// twice the query timeout (not at all while <paramref name="trackParentAck"/> and the timeout is 0).
+        /// </summary>
+        private async Task<string?> SendWithAckTracking(BinaryNode stanza, bool mutation, bool trackParentAck, bool awaitAck = false)
+        {
+            // both channels and caller supplied message ids can reuse an id across destinations
+            var jid = stanza.attrs["to"];
+            var key = PendingMessageAcks.Key(jid, stanza.attrs["id"]);
+            var isNewsletter = JidUtils.IsJidNewsletter(jid);
+            if (mutation && PendingAcks.TryGet(key, out var parent) && !parent.Mutation)
+            {
+                // the edit or delete follows the ack of the post it targets
+                await WaitForAck(parent, isNewsletter).ConfigureAwait(false);
+            }
+
+            var entry = PendingAcks.TryGet(key, out _) ? null : PendingAcks.Register(key, mutation);
+            if (entry == null)
+            {
+                if (!isNewsletter)
+                {
+                    await SendNodeAsync(stanza).ConfigureAwait(false);
+                    return null;
+                }
+
+                throw new Boom("A channel operation is already awaiting acknowledgement for this message", new BoomData(409));
+            }
+
+            if (isNewsletter && !mutation)
+            {
+                NewsletterServerIds.Delete(key);
+            }
+
+            if (!(trackParentAck && SocketConfig.DefaultQueryTimeoutMs <= 0))
+            {
+                StartAckExpiry(entry, TimeSpan.FromMilliseconds(2 * (SocketConfig.DefaultQueryTimeoutMs > 0 ? SocketConfig.DefaultQueryTimeoutMs : 60_000)));
+            }
+
+            try
+            {
+                var sending = SendNodeAsync(stanza);
+                if (mutation || awaitAck)
+                {
+                    var waiting = WaitForAck(entry, isNewsletter);
+                    try
+                    {
+                        await sending.ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // the wait ends with the entry; its outcome is not wanted any more
+                        _ = waiting.ContinueWith(t => t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                        throw;
+                    }
+                    await waiting.ConfigureAwait(false);
+                }
+                else
+                {
+                    await sending.ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex)
+            {
+                // an edit or delete that timed out keeps its entry, so a late ack does not look like the ack of a post
+                var retainMutation = mutation && ex is Boom { Data.StatusCode: (int)DisconnectReason.TimedOut };
+                if (!retainMutation)
+                {
+                    entry.Finish();
+                }
+
+                throw;
+            }
+
+            // only the ack captured by this send, even if the id has been reused since
+            if (entry.Result.IsCompletedSuccessfully && entry.Result.Result is { Ack: { } ack, Error: null }
+                && string.IsNullOrEmpty(ack.getattr("error")) && GetBinaryNodeChild(ack, "error") == null)
+            {
+                return ack.getattr("server_id");
+            }
+
+            return null;
+        }
+
+        /// <summary>Ends a pending ack as timed out once <paramref name="retention"/> passed without its ack (Baileys <c>ackRetention</c>).</summary>
+        private void StartAckExpiry(PendingMessageAck entry, TimeSpan retention)
+        {
+            var cts = new CancellationTokenSource();
+            _ = entry.Result.ContinueWith(_ => { cts.Cancel(); cts.Dispose(); }, TaskScheduler.Default);
+            _ = Task.Delay(retention, SocketConfig.TimeProvider, cts.Token).ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully) entry.Finish();
+            }, TaskScheduler.Default);
         }
 
         public async Task<WebMessageInfo?> SendMessage(string jid, IAnyMessageContent content, IMiscMessageGenerationOptions? options = null)
@@ -626,20 +867,16 @@ namespace BaileysCSharp.Core.Socket
                 ? revoke.Key
                 : null;
 
+            // a channel message is sent as plaintext: no sessions, no devices, no key-store transaction (an edit or delete holds the send until its ack)
+            if (isNewsletter)
+            {
+                await RelayNewsletterMessage(jid, message, options).ConfigureAwait(false);
+                return options.MessageID;
+            }
+
             // encrypt + sender-key bookkeeping + send happen in one key-store transaction (Baileys relayMessage)
             await Keys.TransactionAsync(async () =>
             {
-            if (isNewsletter)
-            {
-                var patched = SocketConfig.PatchMessageBeforeSending(message, []);
-                var bytes = EncodeNewsletterMessage(patched);
-                binaryNodeContent.Add(new BinaryNode()
-                {
-                    tag = "plaintext",
-                    content = bytes
-                });
-            }
-            else
             {
                 // WA Web marks view once media on the stanza too, not only in the protobuf (WAWebSendMsgMetaNode)
                 if (MessageStanzaUtil.IsViewOnceMedia(message))
@@ -1050,10 +1287,6 @@ namespace BaileysCSharp.Core.Socket
             AdditionalNodes = [new BinaryNode("meta") { attrs = { ["appdata"] = "default" } }],
         };
 
-        private byte[] EncodeNewsletterMessage(Message patched)
-        {
-            return patched.ToByteArray();
-        }
 
         internal void AttachReportingToken(List<BinaryNode> content, Message? reportingMessage, IMessageRelayOptions options, string destinationJid, bool isNewsletter, bool isRetryResend)
         {

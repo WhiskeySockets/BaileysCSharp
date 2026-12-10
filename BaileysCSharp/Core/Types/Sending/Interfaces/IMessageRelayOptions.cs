@@ -2,6 +2,16 @@
 
 namespace BaileysCSharp.Core.Types.Sending.Interfaces
 {
+    /// <summary>Baileys <c>newsletterMutation</c>.</summary>
+    public enum NewsletterMutation
+    {
+        None,
+        /// <summary><c>edit="3"</c></summary>
+        Edit,
+        /// <summary><c>edit="8"</c>, no payload</summary>
+        Revoke,
+    }
+
     public interface IMessageRelayOptions : IMinimalRelayOptions
     {
         public MessageParticipant Participant { get; set; }
@@ -12,5 +22,17 @@ namespace BaileysCSharp.Core.Types.Sending.Interfaces
         public List<BinaryNode>? AdditionalNodes { get; set; }
 
         public List<string>? StatusJidList { get; set; }
+
+        /// <summary>Baileys <c>newsletterSubscriberOnly</c>: marks a channel post <c>is_wamo_sub</c>.</summary>
+        public bool NewsletterSubscriberOnly { get; set; }
+
+        /// <summary>Baileys <c>newsletterMutation</c>: the relay is a channel edit or delete of the post <c>MessageID</c>.</summary>
+        public NewsletterMutation NewsletterMutation { get; set; }
+
+        /// <summary>Baileys <c>newsletterMessage</c>: the message that gets the <c>server_id</c> (and SERVER_ACK status) of the ack.</summary>
+        public Proto.WebMessageInfo? NewsletterMessage { get; set; }
+
+        /// <summary>Wait for the server ack of a channel post too (an edit or delete always waits).</summary>
+        public bool AwaitServerAck { get; set; }
     }
 }

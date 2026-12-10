@@ -18,6 +18,10 @@ namespace BaileysCSharp.Core.Types.Media
         [JsonPropertyName("direct_path")]
         public string DirectPath { get; set; }
 
+        /// <summary>Baileys <c>handle</c>: the id a newsletter upload returns; it goes on the publish stanza as <c>media_id</c>.</summary>
+        [JsonPropertyName("handle")]
+        public string? Handle { get; set; }
+
         /// <summary>Baileys <c>meta_hmac</c> (set for <c>biz-cover-photo</c> uploads).</summary>
         [JsonPropertyName("meta_hmac")]
         public string? MetaHmac { get; set; }

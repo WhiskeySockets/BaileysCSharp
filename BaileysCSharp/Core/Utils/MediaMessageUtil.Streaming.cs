@@ -458,6 +458,38 @@ namespace BaileysCSharp.Core.Utils
 
         // ------------------------------------------------------------------------------------------------ upload
 
+        // Same mapping as WA Web (WAWebMmsMediaTypes): channel documents keep /mms/document.
+        private static readonly Dictionary<string, string> NewsletterMediaPaths = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["audio"] = "/newsletter/newsletter-audio",
+            ["gif"] = "/newsletter/newsletter-gif",
+            ["image"] = "/newsletter/newsletter-image",
+            ["ptt"] = "/newsletter/newsletter-ptt",
+            ["ptv"] = "/newsletter/newsletter-ptv",
+            ["sticker"] = "/newsletter/newsletter-sticker",
+            ["video"] = "/newsletter/newsletter-video",
+        };
+
+        /// <summary>
+        /// The upload path of a media type: for a newsletter upload the <c>/newsletter/newsletter-*</c> path of the type when it has one (Baileys
+        /// <c>NEWSLETTER_MEDIA_PATHS</c>), else the regular <see cref="MEDIA_PATH_MAP"/> path. The type is matched ignoring case.
+        /// </summary>
+        internal static string ResolveUploadPath(string mediaType, bool newsletter)
+        {
+            if (newsletter && NewsletterMediaPaths.TryGetValue(mediaType, out var path))
+            {
+                return path;
+            }
+
+            if (MEDIA_PATH_MAP.TryGetValue(mediaType, out path))
+            {
+                return path;
+            }
+
+            var match = MEDIA_PATH_MAP.FirstOrDefault(x => string.Equals(x.Key, mediaType, StringComparison.OrdinalIgnoreCase));
+            return match.Key != null ? match.Value : MEDIA_PATH_MAP[mediaType];
+        }
+
         public static Task<MediaUploadResult> GetWAUploadToServer(SocketConfig socketConfig, Stream stream, MediaUploadOptions options, Func<bool, Task<MediaConnInfo>> refreshMediaConn)
             => GetWAUploadToServer(socketConfig, stream, options, refreshMediaConn, null);
 
@@ -482,7 +514,7 @@ namespace BaileysCSharp.Core.Utils
             {
                 socketConfig.Logger.Debug($"uploading to {host.HostName}");
                 var auth = EncodeURIComponent(uploadInfo.Auth ?? "");
-                var url = $"https://{host.HostName}{MEDIA_PATH_MAP[options.MediaType]}/{fileEncSha256B64}?auth={auth}&token={fileEncSha256B64}";
+                var url = $"https://{host.HostName}{ResolveUploadPath(options.MediaType, options.Newsletter)}/{fileEncSha256B64}?auth={auth}&token={fileEncSha256B64}";
 
                 try
                 {

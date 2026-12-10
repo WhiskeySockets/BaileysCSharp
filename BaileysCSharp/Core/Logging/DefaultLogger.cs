@@ -1,4 +1,4 @@
-﻿using BaileysCSharp.Core.Utils.Json;
+using BaileysCSharp.Core.Utils.Json;
 using System.Net;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -162,7 +162,7 @@ namespace BaileysCSharp.Core.Logging
 
         public void Error(string message) => Log(LogLevel.Error, null, null, message);
         public void Error(object? obj, string message) => Log(LogLevel.Error, obj, null, message);
-        public void Error(Exception ex, string message) => Log(LogLevel.Error, null, ex.Message, message);
+        public void Error(Exception ex, string message) => Log(LogLevel.Error, new { type = ex.GetType().FullName, trace = ex.ToString() }, ex.Message, message);
         public void Warn(object? obj, string message) => Log(LogLevel.Warn, obj, null, message);
         public void Warn(string message) => Log(LogLevel.Warn, null, null, message);
         public void Info(string message) => Log(LogLevel.Info, null, null, message);

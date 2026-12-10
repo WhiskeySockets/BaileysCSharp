@@ -15,5 +15,8 @@ namespace BaileysCSharp.Core.Types.Media
         public string FileEncSha256B64 { get; set; }
         public string MediaType { get; set; }
         public ulong? TimeOutMs { get; set; }
+
+        /// <summary>Baileys <c>newsletter</c> upload option: the (unencrypted) media of a channel goes to the <c>/newsletter/newsletter-*</c> paths.</summary>
+        public bool Newsletter { get; set; }
     }
 }

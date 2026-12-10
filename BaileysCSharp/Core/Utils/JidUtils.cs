@@ -146,19 +146,19 @@ namespace BaileysCSharp.Core.Utils
             return id != null && id.EndsWith("@bot");
         }
 
-        public static bool IsJidStatusBroadcast(string id)
+        public static bool IsJidStatusBroadcast(string? id)
         {
             return id == "status@broadcast";
         }
 
-        public static bool IsJidNewsletter(string id)
+        public static bool IsJidNewsletter(string? id)
         {
-            return id.EndsWith("@newsletter");
+            return id != null && id.EndsWith("@newsletter");
         }
 
-        public static bool IsJidGroup(string id)
+        public static bool IsJidGroup(string? id)
         {
-            return id.EndsWith("@g.us");
+            return id != null && id.EndsWith("@g.us");
         }
 
     }

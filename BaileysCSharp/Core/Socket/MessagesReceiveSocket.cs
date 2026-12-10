@@ -964,11 +964,12 @@ namespace BaileysCSharp.Core.Socket
             var from = node.getattr("from");
             var recipient = node.getattr("recipient");
             var isNodeFromMe = JidUtils.AreJidsSameUser(participant ?? from, isLid ? Creds.Me.LID : Creds.Me.ID);
+            // Baileys: remoteJid may be undefined (a receipt from our own account without a recipient); a proto string cannot be null, so the key carries ""
             var remoteJid = (!isNodeFromMe || JidUtils.IsJidGroup(from) || JidUtils.IsJidNewsletter(from)) ? from : recipient;
 
             var key = new MessageKey()
             {
-                RemoteJid = remoteJid,
+                RemoteJid = remoteJid ?? "",
                 // Baileys: fromMe = !recipient || ((type is retry|sender) && isNodeFromMe)
                 FromMe = string.IsNullOrEmpty(recipient) || ((node.getattr("type") == "retry" || node.getattr("type") == "sender") && isNodeFromMe),
                 Id = node.attrs["id"]
@@ -987,7 +988,7 @@ namespace BaileysCSharp.Core.Socket
             Func<Task>? resend = null;
             try
             {
-            await processingMutex.RunAsync(remoteJid, async () =>
+            await processingMutex.RunAsync(string.IsNullOrEmpty(remoteJid) ? "__no-chat__" : remoteJid, async () =>
             {
                 var status = GetStatusFromReceiptType(node.getattr("type"));
 
