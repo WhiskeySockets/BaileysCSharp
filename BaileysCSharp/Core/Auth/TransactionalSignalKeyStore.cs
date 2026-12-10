@@ -15,8 +15,16 @@ namespace BaileysCSharp.Core.Auth
     /// writes are buffered, then committed to the inner store at the end (with retries). An exception in the work
     /// discards the buffered writes. Transactions with the same key are serialised; nested calls join the outer one.
     /// </summary>
-    public sealed class TransactionalSignalKeyStore : ISignalKeyStoreWithTransaction
+    public sealed class TransactionalSignalKeyStore : ISignalKeyStoreWithTransaction, IListableSignalKeyStore
     {
+        public bool CanListIds => _inner is IListableSignalKeyStore { CanListIds: true };
+
+        /// <summary>Lists the committed ids of the inner store; writes buffered by a running transaction are not included.</summary>
+        public IAsyncEnumerable<string> ListIdsAsync(SignalKeyType type, CancellationToken ct = default)
+            => _inner is IListableSignalKeyStore listable ? listable.ListIdsAsync(type, ct) : EmptyIds();
+
+        private static async IAsyncEnumerable<string> EmptyIds() { await Task.CompletedTask.ConfigureAwait(false); yield break; }
+
         private sealed class TransactionContext
         {
             public readonly object Gate = new();

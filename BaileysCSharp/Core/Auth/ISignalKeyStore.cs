@@ -62,6 +62,18 @@ namespace BaileysCSharp.Core.Auth
         ValueTask ClearAsync(CancellationToken ct = default);
     }
 
+    /// <summary>
+    /// Optional capability of a key store (Baileys <c>listIds</c>): lists the ids stored under a key type. Used to delete the message secrets of a
+    /// cleared or deleted chat that are no longer in memory; without it only secrets still in memory are deleted.
+    /// </summary>
+    public interface IListableSignalKeyStore
+    {
+        /// <summary>False when the store sits on a backing store that cannot list (then <see cref="ListIdsAsync"/> yields nothing).</summary>
+        bool CanListIds { get; }
+
+        IAsyncEnumerable<string> ListIdsAsync(SignalKeyType type, CancellationToken ct = default);
+    }
+
     /// <summary>Baileys <c>SignalKeyStoreWithTransaction</c>.</summary>
     public interface ISignalKeyStoreWithTransaction : ISignalKeyStore
     {

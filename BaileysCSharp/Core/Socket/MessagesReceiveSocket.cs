@@ -1471,14 +1471,108 @@ namespace BaileysCSharp.Core.Socket
 
         private int StatusSessionMode => SocketConfig.GetStatusSessionMode?.Invoke() ?? 1;
 
+        /// <summary>
+        /// Baileys <c>handleBotMessage</c>: Meta AI replies (<c>&lt;enc type="msmsg"&gt;</c>) are not Signal-encrypted, they are sealed with a key
+        /// derived from the <c>messageSecret</c> of the message we sent the bot (WAWebBotMessageSecret). Without that parent we NACK 495 like WA Web
+        /// does when it has no secret; there is no retry receipt for msmsg.
+        /// </summary>
+        private async Task HandleBotMessage(BinaryNode node, BinaryNode encNode)
+        {
+            var me = Creds!.Me;
+            var metaNode = GetBinaryNodeChild(node, "meta");
+            var botNode = GetBinaryNodeChild(node, "bot");
+            var acked = false;
+
+            async Task Nack(string reason, object? extra = null)
+            {
+                Logger.Debug(new { msgId = node.getattr("id"), from = node.getattr("from"), reason, extra }, "could not decrypt msmsg");
+                acked = true;
+                await SendMessageAckAsync(node, NackReasons.MissingMessageSecret).ConfigureAwait(false);
+            }
+
+            try
+            {
+                if (encNode.content is not byte[] ciphertext || string.IsNullOrEmpty(metaNode?.getattr("target_id")))
+                {
+                    await Nack("invalid-envelope").ConfigureAwait(false);
+                    return;
+                }
+
+                MessageDecryptor decoded;
+                try
+                {
+                    decoded = MessageDecoder.DecryptMessageNode(node, me.ID, me.LID, Repository, Logger, StatusSessionMode);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    await Nack("undecodable-stanza", new { ex.Message }).ConfigureAwait(false);
+                    return;
+                }
+
+                var msg = decoded.Msg;
+                await processingMutex.RunAsync(msg.Key.RemoteJid ?? "__no-chat__", async () =>
+                {
+                    var result = await MessageAddon.DecryptAsync(
+                        new DecryptMessageAddonInput
+                        {
+                            Key = msg.Key,
+                            Bot = new BotMessageInput
+                            {
+                                Ciphertext = ciphertext,
+                                Author = decoded.Author,
+                                TargetId = metaNode!.getattr("target_id"),
+                                TargetSenderJid = metaNode.getattr("target_sender_jid"),
+                                TargetChatJid = metaNode.getattr("target_chat_jid"),
+                                EditTargetId = botNode?.getattr("edit_target_id"),
+                                EditType = botNode?.getattr("edit"),
+                            }
+                        },
+                        new MessageAddonDeps
+                        {
+                            MeId = me.ID,
+                            MeLid = me.LID,
+                            GetParent = MessageAddon.MakeParentLookup(key => SocketConfig.GetMessage(key, CancellationToken.None)),
+                            GetStoredParent = MessageSecretStore.GetAsync,
+                            GetPnForLid = jid => Repository.LidMapping.GetPnForLidAsync(jid),
+                            GetLidForPn = jid => Repository.LidMapping.GetLidForPnAsync(jid, useUSync: false),
+                            Logger = Logger
+                        }).ConfigureAwait(false);
+
+                    if (!result.Ok)
+                    {
+                        await Nack(result.Reason.ToString(), new { targetKey = result.TargetKey, err = result.Error?.Message }).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (result.Kind != MessageAddonKind.BotMessage)
+                    {
+                        await Nack("not-bot-message").ConfigureAwait(false);
+                        return;
+                    }
+
+                    msg.Message = result.Message;
+                    acked = true;
+                    await SendReceipt(msg.Key.RemoteJid!, msg.Key.Participant, [msg.Key.Id!], SendActiveReceipts ? MessageReceiptType.Undefined : MessageReceiptType.Inactive).ConfigureAwait(false);
+                    CleanMessage(msg, me.ID);
+                    await UpsertMessage(msg, node.getattr("offline") != null ? MessageEventType.Append : MessageEventType.Notify).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.Error(new { ex.Message, msgId = node.getattr("id") }, "error in handling msmsg");
+                if (!acked)
+                {
+                    await Nack("unhandled-error").ConfigureAwait(false);
+                }
+            }
+        }
+
         private async Task HandleMessage(BinaryNode node)
         {
             var encNode = GetBinaryNodeChild(node, "enc");
-            // Baileys: temporary fix for crashes and issues resulting of failed msmsg decryption
             if (encNode?.getattr("type") == "msmsg")
             {
-                Logger.Debug(new { key = node.getattr("key") }, "ignored msmsg");
-                await SendMessageAckAsync(node, NackReasons.MissingMessageSecret).ConfigureAwait(false);
+                await HandleBotMessage(node, encNode).ConfigureAwait(false);
                 return;
             }
 

@@ -65,5 +65,7 @@ namespace BaileysCSharp.Core.Types.Messages
         public IList<PollUpdate>? PollUpdates { get; set; }
         /// <summary>Baileys <c>eventResponses</c>: decrypted responses to an event creation message.</summary>
         public IList<EventResponse>? EventResponses { get; set; }
+        /// <summary>Baileys <c>messageTimestamp</c> of an update: the edit time of a decrypted secret-encrypted edit, in seconds.</summary>
+        public ulong? MessageTimestamp { get; set; }
     }
 }

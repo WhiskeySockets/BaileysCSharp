@@ -90,8 +90,16 @@ namespace BaileysCSharp.Core.Auth
     /// resurrect the key from a stale inner read; keys not found are not cached. Wrap order must be
     /// <c>Transactional(Cacheable(file))</c> so uncommitted transaction writes never reach the cache.
     /// </summary>
-    public sealed class CacheableSignalKeyStore : ISignalKeyStore
+    public sealed class CacheableSignalKeyStore : ISignalKeyStore, IListableSignalKeyStore
     {
+        public bool CanListIds => _inner is IListableSignalKeyStore { CanListIds: true };
+
+        /// <summary>Lists the backing store directly (writes are write-through, so it is current).</summary>
+        public IAsyncEnumerable<string> ListIdsAsync(SignalKeyType type, CancellationToken ct = default)
+            => _inner is IListableSignalKeyStore listable ? listable.ListIdsAsync(type, ct) : EmptyIds();
+
+        private static async IAsyncEnumerable<string> EmptyIds() { await Task.CompletedTask.ConfigureAwait(false); yield break; }
+
         private sealed class Tombstone { public static readonly Tombstone Instance = new(); }
 
         private readonly ISignalKeyStore _inner;

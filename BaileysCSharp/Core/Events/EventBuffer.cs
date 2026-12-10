@@ -499,6 +499,7 @@ namespace BaileysCSharp.Core.Events
             if (u != null)
             {
                 if (u.Message != null) target.Message = u.Message;
+                if (u.MessageTimestamp.HasValue) target.MessageTimestamp = u.MessageTimestamp.Value;
                 if (u.MessageStubType.HasValue) target.MessageStubType = u.MessageStubType.Value;
                 if (u.Status.HasValue) target.Status = u.Status.Value;
                 if (u.Starred.HasValue) target.Starred = u.Starred.Value;
@@ -523,6 +524,7 @@ namespace BaileysCSharp.Core.Events
             if (u != null)
             {
                 if (u.Message != null) target.Update.Message = u.Message;
+                if (u.MessageTimestamp.HasValue) target.Update.MessageTimestamp = u.MessageTimestamp;
                 if (u.MessageStubType.HasValue) target.Update.MessageStubType = u.MessageStubType;
                 if (u.Status.HasValue) target.Update.Status = u.Status;
                 if (u.Starred.HasValue) target.Update.Starred = u.Starred;

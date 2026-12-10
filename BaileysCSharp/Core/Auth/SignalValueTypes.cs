@@ -85,4 +85,26 @@ namespace BaileysCSharp.Core.Auth
             SenderTimestamp = SenderTimestamp
         };
     }
+
+    /// <summary>
+    /// Baileys <c>MessageSecretRecord</c>: the <c>messageContextInfo.messageSecret</c> of one message, stored under the <c>message-secret</c> key type
+    /// with an id from <c>MessageSecretStore.GetKeyId</c> (chat, sender and message id). Poll votes, event responses, encrypted reactions and
+    /// comments, edits and bot replies are encrypted with the secret of the message they point at.
+    /// </summary>
+    public sealed class MessageSecretRecord
+    {
+        /// <summary>the 32-byte secret</summary>
+        [JsonPropertyName("secret")]
+        public byte[] Secret { get; set; } = [];
+
+        /// <summary>when the message was sent, in seconds; enables the message edit window check</summary>
+        [JsonPropertyName("timestampS")]
+        public long? TimestampS { get; set; }
+
+        /// <summary>when the message expires, in seconds: send time plus the disappearing timer, or plus 24 hours for a status. Unset for messages that do not expire</summary>
+        [JsonPropertyName("expiresAtS")]
+        public long? ExpiresAtS { get; set; }
+
+        internal MessageSecretRecord DeepClone() => new() { Secret = (byte[])Secret.Clone(), TimestampS = TimestampS, ExpiresAtS = ExpiresAtS };
+    }
 }

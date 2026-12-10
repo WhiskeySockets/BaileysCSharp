@@ -615,6 +615,17 @@ namespace BaileysCSharp.Core.Socket
             var mediaType = GetMediaType(message);
             var encAttrs = MessageStanzaUtil.BuildEncAttrs(message, mediaType);
 
+            // stored before the send so a fast addon reply (vote, bot answer) already finds it
+            if (!isRetryResend)
+            {
+                MessageSecretStore.Remember(new MessageKey { RemoteJid = destinationJid, FromMe = true, Id = options.MessageID }, message, SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds());
+            }
+
+            // the target of a revoke, cleaned up once the revoke has been sent
+            var revokedKey = !isRetryResend && NormalizeMessageContent(message)?.ProtocolMessage is { Type: Message.Types.ProtocolMessage.Types.Type.Revoke } revoke && !string.IsNullOrEmpty(revoke.Key?.Id)
+                ? revoke.Key
+                : null;
+
             // encrypt + sender-key bookkeeping + send happen in one key-store transaction (Baileys relayMessage)
             await Keys.TransactionAsync(async () =>
             {
@@ -986,6 +997,14 @@ namespace BaileysCSharp.Core.Socket
                 RetryManager.AddRecentMessage(destinationJid, options.MessageID, message);
             }
             }, meId);
+
+            if (revokedKey != null)
+            {
+                // WhatsApp Web drops the secret of a message it revokes. Done only after the send, so a revoke that fails to go out leaves the message usable
+                var forgotten = revokedKey.CloneWithExtras();
+                forgotten.RemoteJid = destinationJid;
+                _ = MessageSecretStore.ForgetAsync([forgotten]);
+            }
 
             return options.MessageID;
         }

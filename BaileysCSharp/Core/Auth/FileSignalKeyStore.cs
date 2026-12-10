@@ -18,8 +18,26 @@ namespace BaileysCSharp.Core.Auth
     /// <c>{type}-{id}.json</c> file per key in a single folder. Per-file locking, atomic writes,
     /// deletion removes the file. Single-process only.
     /// </summary>
-    public sealed class FileSignalKeyStore : ISignalKeyStore
+    public sealed class FileSignalKeyStore : ISignalKeyStore, IListableSignalKeyStore
     {
+        public bool CanListIds => true;
+
+        /// <summary>Ids of the <c>{type}-{id}.json</c> files of a type. Only valid for types whose ids are not rewritten by the file name codec (<c>message-secret</c>).</summary>
+        public async IAsyncEnumerable<string> ListIdsAsync(SignalKeyType type, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await Task.CompletedTask.ConfigureAwait(false);
+            var prefix = type.Name + "-";
+            // a type whose name extends this one (sender-key / sender-key-memory) owns its own files
+            var longer = SignalKeyTypes.All.Where(t => t.Name.Length > type.Name.Length && t.Name.StartsWith(prefix, StringComparison.Ordinal)).Select(t => t.Name + "-").ToList();
+            foreach (var file in Directory.EnumerateFiles(_folder, prefix + "*.json").ToList())
+            {
+                ct.ThrowIfCancellationRequested();
+                var name = Path.GetFileName(file);
+                if (longer.Any(l => name.StartsWith(l, StringComparison.Ordinal))) continue;
+                yield return name[prefix.Length..^".json".Length];
+            }
+        }
+
         private readonly string _folder;
         private readonly ILogger? _logger;
         private readonly FileSignalKeyStoreOptions _options;

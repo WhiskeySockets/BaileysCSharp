@@ -79,14 +79,24 @@ namespace BaileysCSharp.Core.Utils
             {
                 NormalizeKey(message, meId, content.PollUpdateMessage.PollCreationMessageKey);
             }
+            // the other message-secret addons carry their parent key from the sender's perspective too
+            var addonTargetKey = content?.EncReactionMessage?.TargetMessageKey
+                ?? content?.EncCommentMessage?.TargetMessageKey
+                ?? content?.EncEventResponseMessage?.EventCreationMessageKey
+                ?? content?.SecretEncryptedMessage?.TargetMessageKey;
+            if (addonTargetKey != null)
+            {
+                NormalizeKey(message, meId, addonTargetKey);
+            }
         }
 
 
-        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, ILogger? logger = null, SignalRepository? repository = null, PlaceholderResendCache? placeholderResendCache = null, Func<MessageKey, Task<Message?>>? getMessage = null, Func<string>? getMediaHost = null)
+        internal static async Task ProcessMessage(WebMessageInfo message, bool shouldProcessHistoryMsg, AuthenticationCreds? creds, ISignalKeyStoreWithTransaction keyStore, ISocketStateReader store, EventEmitter ev, ILogger? logger = null, SignalRepository? repository = null, PlaceholderResendCache? placeholderResendCache = null, Func<MessageKey, Task<Message?>>? getMessage = null, Func<string>? getMediaHost = null, MessageSecretStore? messageSecretStore = null, MessageEventType upsertType = MessageEventType.Notify)
         {
             var meId = creds.Me.ID;
             Task<string?> GetPnForLid(string lid) => repository != null ? repository.LidMapping.GetPnForLidAsync(lid) : Task.FromResult<string?>(null);
             Task<string?> GetLidForPn(string pn) => repository != null ? repository.LidMapping.GetLidForPnAsync(pn) : Task.FromResult<string?>(null);
+            messageSecretStore?.RememberMessages([message]);
             var chat = new ChatModel()
             {
                 ID = JidUtils.JidNormalizedUser(GetChatID(message.Key))
@@ -149,6 +159,7 @@ namespace BaileysCSharp.Core.Utils
                                         }
                                     }
                                 }
+                                messageSecretStore?.RememberMessages(data.Messages);
                                 data.IsLatest = histNotification.SyncType != Message.Types.HistorySyncType.OnDemand && isLatest;
                                 data.ChunkOrder = histNotification.HasChunkOrder ? histNotification.ChunkOrder : null;
                                 data.PeerDataRequestSessionId = histNotification.HasPeerDataRequestSessionId ? histNotification.PeerDataRequestSessionId : null;
@@ -175,6 +186,11 @@ namespace BaileysCSharp.Core.Utils
                         }
                         break;
                     case Message.Types.ProtocolMessage.Types.Type.Revoke:
+                        // WhatsApp Web drops the secret of a revoked message (WAWebDBProcessRevokeMsgs)
+                        if (messageSecretStore != null && !string.IsNullOrEmpty(protocolMsg.Key?.Id))
+                        {
+                            _ = messageSecretStore.ForgetAsync([MessageUpdate.GetRevokedMessageKey(message.Key, protocolMsg.Key, meId, creds.Me?.LID)]);
+                        }
                         ev.Emit(EmitType.Update, [MessageUpdate.FromRevoke(message, protocolMsg, meId, creds.Me?.LID)]);
                         //TODO: check this
                         break;
@@ -199,6 +215,7 @@ namespace BaileysCSharp.Core.Utils
                                 {
                                     var finalMsg = PlaceholderResendResponse(retryResponse.WebMessageInfoBytes.ToByteArray(), placeholderResendCache);
                                     logger?.Debug(new { msgId = finalMsg.Key?.Id, requestId = response.StanzaId }, "received placeholder resend");
+                                    messageSecretStore?.RememberMessages([finalMsg]);
 
                                     ev.Emit(BaileysEvents.MessagesUpsert, new MessageEventModel(MessageEventType.Notify, finalMsg) { RequestId = response.HasStanzaId ? response.StanzaId : null });
                                 }
@@ -237,11 +254,11 @@ namespace BaileysCSharp.Core.Utils
             }
             else if (content?.ReactionMessage != null)
             {
-                ev.Emit(EmitType.Reaction, new MessageReactionModel(content.ReactionMessage, content.ReactionMessage.Key));
+                ev.Emit(EmitType.Reaction, new MessageReactionModel(content.ReactionMessage, content.ReactionMessage.Key) { ReactionKey = message.Key });
             }
-            else if (content?.EncEventResponseMessage != null)
+            else if (MessageAddon.GetKind(content) != null)
             {
-                await PollEventUtils.ProcessEventResponseAsync(message, content.EncEventResponseMessage, meId, getMessage, GetPnForLid, ev, logger, creds.Me?.LID, GetLidForPn).ConfigureAwait(false);
+                await MessageAddonProcessor.ProcessAsync(message, meId, creds.Me?.LID, getMessage, messageSecretStore, GetPnForLid, GetLidForPn, ev, logger, upsertType).ConfigureAwait(false);
             }
             else if (message.HasMessageStubType)
             {
@@ -385,10 +402,6 @@ namespace BaileysCSharp.Core.Utils
                         break;
                 }
             }
-            else if (content?.PollUpdateMessage != null)
-            {
-                await PollEventUtils.ProcessPollUpdateAsync(message, content.PollUpdateMessage, meId, getMessage, GetPnForLid, ev, logger, creds.Me?.LID, GetLidForPn).ConfigureAwait(false);
-            }
 
             ev.Emit(EmitType.Update, chat);
         }
@@ -441,7 +454,11 @@ namespace BaileysCSharp.Core.Utils
                 // set the remoteJid to being the same as the chat the message came from
                 msgKey.RemoteJid = message.Key.RemoteJid;
                 // set participant of the message
-                msgKey.Participant = msgKey.Participant ?? msgKey.RemoteJid;
+                // (protobuf strings are "" when unset, so fall back to the addon sender's participant)
+                if (string.IsNullOrEmpty(msgKey.Participant) && !string.IsNullOrEmpty(message.Key.Participant))
+                {
+                    msgKey.Participant = message.Key.Participant;
+                }
             }
         }
 

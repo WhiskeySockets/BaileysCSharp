@@ -99,10 +99,16 @@ namespace BaileysCSharp.Core.Auth
 
         public static readonly SignalKeyType<byte[]> IdentityKey = new("identity-key", Json<byte[]>(), b => (byte[])b.Clone());
 
+        /// <summary>
+        /// Secrets of sent, received and synced messages (Baileys 7.2 <c>message-secret</c>). Ids come from <c>MessageSecretStore.GetKeyId</c> and are
+        /// escaped so they contain no character a file-based store would rewrite (colon, slash, backslash, Windows-reserved characters).
+        /// </summary>
+        public static readonly SignalKeyType<MessageSecretRecord> MessageSecret = new("message-secret", Json<MessageSecretRecord>(), r => r.DeepClone());
+
         public static IReadOnlyList<SignalKeyType> All { get; } =
         [
             PreKey, Session, SenderKey, SenderKeyMemory, AppStateSyncKey, AppStateSyncVersion,
-            LidMapping, DeviceList, TcToken, IdentityKey
+            LidMapping, DeviceList, TcToken, IdentityKey, MessageSecret
         ];
 
         private static SignalKeyType<SessionRecord> CreateSession()

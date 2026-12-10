@@ -7,8 +7,20 @@ namespace BaileysCSharp.Core.Auth
     /// <see cref="MemoryKeyStore"/>, which keys by id alone). Values are cloned on write and read when the
     /// key type defines a clone hook, so callers cannot mutate stored state by aliasing.
     /// </summary>
-    public sealed class InMemorySignalKeyStore : ISignalKeyStore
+    public sealed class InMemorySignalKeyStore : ISignalKeyStore, IListableSignalKeyStore
     {
+        public bool CanListIds => true;
+
+        public async IAsyncEnumerable<string> ListIdsAsync(SignalKeyType type, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct = default)
+        {
+            await Task.CompletedTask.ConfigureAwait(false);
+            foreach (var (name, id) in _data.Keys.ToList())
+            {
+                ct.ThrowIfCancellationRequested();
+                if (name == type.Name) yield return id;
+            }
+        }
+
         private readonly ConcurrentDictionary<(string Type, string Id), object> _data = new();
 
         public int Count => _data.Count;

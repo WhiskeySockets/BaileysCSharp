@@ -30,10 +30,17 @@ namespace BaileysCSharp.Core.Socket
                 TcTokens.Dispose();
                 syncState.Dispose();
                 processingMutex.Dispose();
+                MessageSecretStore.Dispose();
             }
         }
 
         protected ProcessingMutex processingMutex;
+
+        /// <summary>
+        /// Baileys <c>messageSecretStore</c>: the secrets of messages this socket sends, receives and syncs, kept in the auth key store so addons to
+        /// them (poll votes, event responses, encrypted reactions and comments, edits, bot replies) decrypt without <see cref="SocketConfig.GetMessage"/>.
+        /// </summary>
+        public MessageSecretStore MessageSecretStore { get; }
 
         /// <summary>Baileys' <c>syncState</c>: Connecting, AwaitingInitialSync, Syncing, Online.</summary>
         private readonly SyncStateMachine syncState;
@@ -49,6 +56,8 @@ namespace BaileysCSharp.Core.Socket
         public ChatSocket([NotNull] SocketConfig config) : base(config)
         {
             processingMutex = new ProcessingMutex();
+            MessageSecretStore = new MessageSecretStore(Keys, () => Creds?.Me?.ID, Logger,
+                jid => Repository.LidMapping.GetPnForLidAsync(jid), jid => Repository.LidMapping.GetLidForPnAsync(jid, useUSync: false), config.TimeProvider);
             PlaceholderResends = config.PlaceholderResendCache ?? new PlaceholderResendCache(config.TimeProvider);
             TcTokens = new TcTokenIndex(Keys, Logger, SocketConfig.TimeProvider);
             appState = new AppStateSyncer(Keys, node => Query(node), Logger, SocketConfig.AppStateMacVerification, () => IsConnected, () => MediaHost, blockedCollections);
@@ -81,6 +90,7 @@ namespace BaileysCSharp.Core.Socket
                 if (e.Connection == WAConnectionState.Close)
                 {
                     appState.InvalidateConnection();
+                    MessageSecretStore.Close();
                     blockedCollections.Clear();
                     privacySettings = null;
                     syncState.HandleConnectionUpdate(e);
@@ -89,6 +99,7 @@ namespace BaileysCSharp.Core.Socket
 
                 if (e.Connection == WAConnectionState.Open)
                 {
+                    MessageSecretStore.Reopen();
                     if (SocketConfig.FireInitQueries)
                     {
                         FireAndForget(ExecuteInitQueries, "init queries");
@@ -209,7 +220,7 @@ namespace BaileysCSharp.Core.Socket
 
             var t2 = Task.Run(async () =>
             {
-                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV, Logger, Repository, PlaceholderResends, key => SocketConfig.GetMessage(key, CancellationToken.None), () => MediaHost);
+                await ProcessMessageUtil.ProcessMessage(msg, shouldProcessHistoryMsg, Creds, Keys, StateReader, EV, Logger, Repository, PlaceholderResends, key => SocketConfig.GetMessage(key, CancellationToken.None), () => MediaHost, MessageSecretStore, type);
             });
             await Task.WhenAll(t1, t2);
             if (historyMsg?.HasProgress ?? false)
@@ -274,6 +285,8 @@ namespace BaileysCSharp.Core.Socket
         {
             return new Action<ChatMutation>((syncAction) =>
             {
+                // WhatsApp Web drops the secrets of messages these actions delete
+                _ = MessageSecretStore.ApplySyncAction(syncAction);
                 ProcessSyncAction(syncAction, EV, Creds, isInitialSync ? Creds.AccountSettings : null, StateReader, Logger);
             });
         }
@@ -782,6 +795,8 @@ namespace BaileysCSharp.Core.Socket
         {
             var onMutation = NewAppStateChunkHandler(false);
             await EV.CreateBufferedFunction(() => appState.PatchAsync(patch, Creds?.MyAppStateKeyId, SocketConfig.EmitOwnEvents, onMutation))().ConfigureAwait(false);
+            // with own events the handler above applied it; WhatsApp Web drops the secrets of our own deletes either way
+            if (!SocketConfig.EmitOwnEvents) await MessageSecretStore.ApplySyncAction(AppStateSyncer.RoundTrip(patch)).ConfigureAwait(false);
         }
 
         //private async Task FetchAbt()

@@ -197,6 +197,17 @@ namespace BaileysCSharp.Core.Utils
             return output.Select((f, idx) => (f, idx)).OrderBy(x => x.f.Num).ThenBy(x => x.idx).SelectMany(x => x.f.Bytes).ToArray();
         }
 
+        /// <summary>Baileys <c>getReportingTokenContent</c>: the reporting token content of an encoded <c>Message</c>, or null when it has none (version 2 fields).</summary>
+        public static byte[]? GetReportingTokenContent(byte[] messageBytes)
+        {
+            var content = ExtractContent(messageBytes, 0, messageBytes.Length, Compiled);
+            return content is { Length: > 0 } ? content : null;
+        }
+
+        /// <summary>Baileys <c>getReportingTokenKey</c>: HKDF(messageSecret, stanzaId + senderJid + remoteJid + "Report Token"), <c>WAWebReportingTokenUtils.genReportingTokenKeyFromMessageSecret</c>.</summary>
+        public static byte[] GetReportingTokenKey(byte[] messageSecret, string stanzaId, string senderJid, string remoteJid)
+            => GenerateMsgSecretKey(EncSecretReportToken, stanzaId, senderJid, remoteJid, messageSecret);
+
         /// <summary>Reporting token content (the filtered encoding) of an encoded message, exposed for tests.</summary>
         internal static byte[]? ExtractReportingTokenContent(byte[] msgProtobuf) => ExtractContent(msgProtobuf, 0, msgProtobuf.Length, Compiled);
 

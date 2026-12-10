@@ -34,14 +34,14 @@ namespace BaileysCSharp.Core.Utils
         /// <summary>Baileys <c>decryptPollVote</c>: derives the vote key from the poll's <c>messageSecret</c> and decrypts the AES-GCM payload.</summary>
         public static Message.Types.PollVoteMessage DecryptPollVote(Message.Types.PollEncValue vote, PollContext ctx)
         {
-            var decrypted = Decrypt(vote.EncPayload, vote.EncIv, ctx.PollMsgId, ctx.PollCreatorJid, ctx.VoterJid, "Poll Vote", ctx.PollEncKey);
+            var decrypted = Decrypt(vote.EncPayload, vote.EncIv, ctx.PollMsgId, ctx.PollCreatorJid, ctx.VoterJid, AddonUseCases.PollVote, ctx.PollEncKey);
             return Message.Types.PollVoteMessage.Parser.ParseFrom(decrypted);
         }
 
         /// <summary>Baileys <c>decryptEventResponse</c>.</summary>
         public static Message.Types.EventResponseMessage DecryptEventResponse(ByteString encPayload, ByteString encIv, EventContext ctx)
         {
-            var decrypted = Decrypt(encPayload, encIv, ctx.EventMsgId, ctx.EventCreatorJid, ctx.ResponderJid, "Event Response", ctx.EventEncKey);
+            var decrypted = Decrypt(encPayload, encIv, ctx.EventMsgId, ctx.EventCreatorJid, ctx.ResponderJid, AddonUseCases.EventResponse, ctx.EventEncKey);
             return Message.Types.EventResponseMessage.Parser.ParseFrom(decrypted);
         }
 
@@ -49,246 +49,27 @@ namespace BaileysCSharp.Core.Utils
         public static Message.Types.EventResponseMessage DecryptEventResponse(Message.Types.PollEncValue response, EventContext ctx)
             => DecryptEventResponse(response.EncPayload, response.EncIv, ctx);
 
-        private static byte[] Decrypt(ByteString? encPayload, ByteString? encIv, string msgId, string creatorJid, string actorJid, string label, byte[] encKey)
-        {
-            var sign = Concat(Utf8(msgId), Utf8(creatorJid), Utf8(actorJid), Utf8(label), [1]);
-
-            var key0 = CryptoUtils.HmacSign(encKey, new byte[32]);
-            var decKey = CryptoUtils.HmacSign(sign, key0);
-            var aad = Utf8($"{msgId}\u0000{actorJid}");
-
-            return CryptoUtils.DecryptAESGCM(encPayload?.ToByteArray() ?? [], decKey, encIv?.ToByteArray() ?? [], aad);
-        }
-
-        private static byte[] Utf8(string text) => Encoding.UTF8.GetBytes(text);
-
-        private static byte[] Concat(params byte[][] parts)
-        {
-            var result = new byte[parts.Sum(p => p.Length)];
-            var offset = 0;
-            foreach (var part in parts)
-            {
-                Buffer.BlockCopy(part, 0, result, offset, part.Length);
-                offset += part.Length;
-            }
-            return result;
-        }
-
-        private sealed record JidForms(string? Lid, string? Pn);
+        private static byte[] Decrypt(ByteString? encPayload, ByteString? encIv, string msgId, string creatorJid, string actorJid, string useCase, byte[] encKey)
+            => MessageSecretCrypto.DecryptAddon(encPayload?.ToByteArray() ?? [], encIv?.ToByteArray() ?? [], encKey, msgId, [new AddonJidPair(creatorJid, actorJid)], useCase).Plaintext;
 
         /// <summary>
-        /// The LID and PN (user jids, no device) of whoever <paramref name="key"/> names: us when <c>fromMe</c> or when one of its jids is our own,
-        /// otherwise the jids carried by the key, with the missing form filled from the LID mapping store.
+        /// Baileys <c>processMessage</c> <c>encEventResponseMessage</c> branch: decrypts the response through <see cref="MessageAddon"/> (the secret
+        /// comes from the message secret store, then <paramref name="getMessage"/>; every plausible LID/PN jid pair is tried) and emits
+        /// <c>messages.update</c> with <c>eventResponses</c> on the creation message.
         /// </summary>
-        private static async Task<JidForms> ResolveFormsAsync(MessageKey key, string? meLid, string? mePn,
-            Func<string, Task<string?>> getPnForLid, Func<string, Task<string?>>? getLidForPn)
-        {
-            if (key.FromMe) return new JidForms(meLid, mePn);
-
-            string? lid = null, pn = null;
-            var isGroupOrBroadcast = !string.IsNullOrEmpty(key.RemoteJid) && (key.RemoteJid.EndsWith("@g.us") || JidUtils.IsBroadcast(key.RemoteJid));
-            foreach (var raw in new[] { key.Participant, key.ParticipantAlt, isGroupOrBroadcast ? null : key.RemoteJid, isGroupOrBroadcast ? null : key.RemoteJidAlt })
-            {
-                if (string.IsNullOrEmpty(raw)) continue;
-                var jid = JidUtils.JidNormalizedUser(raw);
-                if (JidUtils.IsLidUser(jid)) lid ??= jid;
-                else if (JidUtils.IsPnUser(jid)) pn ??= jid;
-            }
-
-            if (lid != null && lid == meLid) return new JidForms(meLid, mePn ?? pn);
-            if (pn != null && pn == mePn) return new JidForms(meLid ?? lid, mePn);
-
-            if (lid != null && pn == null) pn = await NormalisedAsync(getPnForLid, lid).ConfigureAwait(false);
-            else if (pn != null && lid == null && getLidForPn != null) lid = await NormalisedAsync(getLidForPn, pn).ConfigureAwait(false);
-            return new JidForms(lid, pn);
-        }
-
-        private static async Task<string?> NormalisedAsync(Func<string, Task<string?>> lookup, string jid)
-        {
-            try
-            {
-                var found = await lookup(jid).ConfigureAwait(false);
-                return string.IsNullOrEmpty(found) ? null : JidUtils.JidNormalizedUser(found);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                return null;
-            }
-        }
-
-        /// <summary>
-        /// Ordered, de-duplicated (creatorJid, actorJid) candidates. First the pair in the addressing of the vote/response message itself
-        /// (LID+LID in a LID chat), then the other namespace's pair, then the mixed pairs, then the Baileys-style pair (creator mapped to PN,
-        /// actor via <see cref="GetKeyAuthor"/>).
-        /// </summary>
-        internal static async Task<List<(string Creator, string Actor)>> BuildCandidatesAsync(WebMessageInfo message, MessageKey creationMsgKey, string meId, string? meLid,
-            Func<string, Task<string?>> getPnForLid, Func<string, Task<string?>>? getLidForPn)
-        {
-            var meIdNormalised = JidUtils.JidNormalizedUser(meId);
-            var mePn = JidUtils.IsPnUser(meIdNormalised) ? meIdNormalised : null;
-            var meLidNormalised = string.IsNullOrEmpty(meLid) ? null : JidUtils.JidNormalizedUser(meLid);
-            if (meLidNormalised == null && JidUtils.IsLidUser(meIdNormalised)) meLidNormalised = meIdNormalised;
-            if (meLidNormalised != null && mePn == null && getPnForLid != null) mePn = await NormalisedAsync(getPnForLid, meLidNormalised).ConfigureAwait(false);
-
-            var actor = await ResolveFormsAsync(message.Key, meLidNormalised, mePn, getPnForLid, getLidForPn).ConfigureAwait(false);
-            var creator = await ResolveFormsAsync(creationMsgKey, meLidNormalised, mePn, getPnForLid, getLidForPn).ConfigureAwait(false);
-
-            var addressing = message.Key.FromMe ? null : (!string.IsNullOrEmpty(message.Key.Participant) ? message.Key.Participant : message.Key.RemoteJid);
-            var lidFirst = addressing != null ? JidUtils.IsLidUser(addressing) : meLidNormalised != null && mePn == null;
-
-            var candidates = new List<(string, string)>();
-            void Add(string? c, string? a)
-            {
-                if (string.IsNullOrEmpty(c) || string.IsNullOrEmpty(a)) return;
-                if (!candidates.Contains((c, a))) candidates.Add((c, a));
-            }
-
-            if (lidFirst)
-            {
-                Add(creator.Lid, actor.Lid); Add(creator.Pn, actor.Pn);
-                Add(creator.Lid, actor.Pn); Add(creator.Pn, actor.Lid);
-            }
-            else
-            {
-                Add(creator.Pn, actor.Pn); Add(creator.Lid, actor.Lid);
-                Add(creator.Pn, actor.Lid); Add(creator.Lid, actor.Pn);
-            }
-
-            // Baileys-style pair
-            var creatorKey = !string.IsNullOrEmpty(creationMsgKey.Participant) ? creationMsgKey.Participant : creationMsgKey.RemoteJid ?? "";
-            var creatorPn = JidUtils.IsLidUser(creatorKey) ? await NormalisedAsync(getPnForLid, creatorKey).ConfigureAwait(false) : creatorKey;
-            var baileysCreator = GetKeyAuthor(new MessageKey { RemoteJid = JidUtils.JidNormalizedUser(creatorPn ?? ""), FromMe = meIdNormalised == creatorPn }, meIdNormalised);
-            var baileysActor = JidUtils.JidNormalizedUser(GetKeyAuthor(message.Key, meIdNormalised));
-            Add(baileysCreator, baileysActor);
-            return candidates;
-        }
-
-        private static T? TryDecrypt<T>(List<(string Creator, string Actor)> candidates, Func<string, string, T> decrypt, ILogger? logger, string what) where T : class
-        {
-            Exception? last = null;
-            foreach (var (creator, actor) in candidates)
-            {
-                try
-                {
-                    var result = decrypt(creator, actor);
-                    logger?.Debug(new { creator, actor }, $"{what} decrypted with jid pair");
-                    return result;
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    last = ex;
-                }
-            }
-            if (last != null) throw last;
-            throw new InvalidOperationException($"no jid candidates for {what}");
-        }
-
-        /// <summary>
-        /// Baileys <c>processMessage</c> <c>encEventResponseMessage</c> branch: fetches the event creation message via <paramref name="getMessage"/>,
-        /// decrypts the response and emits <c>messages.update</c> with <c>eventResponses</c> on the creation message. The signing jids are not
-        /// authoritative, so every plausible (creator, responder) pair is tried (see <see cref="BuildCandidatesAsync"/>).
-        /// </summary>
-        internal static async Task ProcessEventResponseAsync(WebMessageInfo message, Message.Types.EncEventResponseMessage encEventResponse, string meId,
+        internal static Task ProcessEventResponseAsync(WebMessageInfo message, Message.Types.EncEventResponseMessage encEventResponse, string meId,
             Func<MessageKey, Task<Message?>>? getMessage, Func<string, Task<string?>> getPnForLid, EventEmitter ev, ILogger? logger,
             string? meLid = null, Func<string, Task<string?>>? getLidForPn = null)
-        {
-            var creationMsgKey = encEventResponse.EventCreationMessageKey;
-            if (creationMsgKey == null) return;
-
-            // we need to fetch the event creation message to get the event enc key
-            var eventMsg = getMessage != null ? await getMessage(creationMsgKey).ConfigureAwait(false) : null;
-            if (eventMsg == null)
-            {
-                logger?.Warn(new { creationMsgKey }, "event creation message not found, cannot decrypt response");
-                return;
-            }
-
-            try
-            {
-                var eventEncKey = eventMsg.MessageContextInfo?.MessageSecret;
-
-                if (eventEncKey == null || eventEncKey.IsEmpty)
-                {
-                    logger?.Warn(new { creationMsgKey }, "event response: missing messageSecret for decryption");
-                    return;
-                }
-
-                var candidates = await BuildCandidatesAsync(message, creationMsgKey, meId, meLid, getPnForLid, getLidForPn).ConfigureAwait(false);
-                var keyBytes = eventEncKey.ToByteArray();
-                var responseMsg = TryDecrypt(candidates,
-                    (creator, actor) => DecryptEventResponse(encEventResponse.EncPayload, encEventResponse.EncIv, new EventContext(creator, creationMsgKey.Id, keyBytes, actor)),
-                    logger, "event response")!;
-
-                var eventResponse = new EventResponse
-                {
-                    EventResponseMessageKey = message.Key,
-                    TimestampMs = responseMsg.TimestampMs,
-                    EventResponseMessage = responseMsg,
-                };
-
-                ev.Emit(BaileysEvents.MessagesUpdate, new List<MessageUpdate>
-                {
-                    new MessageUpdate { Key = creationMsgKey, Update = new MessageUpdateModel { EventResponses = [eventResponse] } },
-                });
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger?.Warn(new { ex.Message, creationMsgKey }, "failed to decrypt event response");
-            }
-        }
+            => MessageAddonProcessor.ProcessAsync(message, meId, meLid, getMessage, null, getPnForLid, getLidForPn, ev, logger);
 
         /// <summary>
-        /// Baileys' (disabled upstream, kept for parity with the v6 behaviour) <c>pollUpdateMessage</c> branch: fetches the poll creation
-        /// message, decrypts the vote and emits <c>messages.update</c> with <c>pollUpdates</c> on the creation message. Every plausible
-        /// (creator, voter) jid pair is tried (see <see cref="BuildCandidatesAsync"/>).
+        /// Baileys <c>pollUpdateMessage</c> branch: decrypts the vote through <see cref="MessageAddon"/> and emits <c>messages.update</c> with
+        /// <c>pollUpdates</c> on the creation message.
         /// </summary>
-        internal static async Task ProcessPollUpdateAsync(WebMessageInfo message, Message.Types.PollUpdateMessage pollUpdate, string meId,
+        internal static Task ProcessPollUpdateAsync(WebMessageInfo message, Message.Types.PollUpdateMessage pollUpdate, string meId,
             Func<MessageKey, Task<Message?>>? getMessage, Func<string, Task<string?>> getPnForLid, EventEmitter ev, ILogger? logger,
             string? meLid = null, Func<string, Task<string?>>? getLidForPn = null)
-        {
-            var creationMsgKey = pollUpdate.PollCreationMessageKey;
-            if (creationMsgKey == null) return;
-
-            // we need to fetch the poll creation message to get the poll enc key
-            var pollMsg = getMessage != null ? await getMessage(creationMsgKey).ConfigureAwait(false) : null;
-            if (pollMsg == null)
-            {
-                logger?.Warn(new { creationMsgKey }, "poll creation message not found, cannot decrypt update");
-                return;
-            }
-
-            try
-            {
-                var pollEncKey = pollMsg.MessageContextInfo?.MessageSecret;
-
-                if (pollEncKey == null || pollEncKey.IsEmpty)
-                {
-                    logger?.Warn(new { creationMsgKey }, "poll update: missing messageSecret for decryption");
-                    return;
-                }
-
-                var candidates = await BuildCandidatesAsync(message, creationMsgKey, meId, meLid, getPnForLid, getLidForPn).ConfigureAwait(false);
-                var keyBytes = pollEncKey.ToByteArray();
-                var voteMsg = TryDecrypt(candidates,
-                    (creator, voter) => DecryptPollVote(pollUpdate.Vote, new PollContext(creator, creationMsgKey.Id, keyBytes, voter)),
-                    logger, "poll vote")!;
-                var update = new PollUpdate
-                {
-                    PollUpdateMessageKey = message.Key,
-                    Vote = voteMsg,
-                    SenderTimestampMs = pollUpdate.SenderTimestampMs,
-                };
-
-                ev.Emit(BaileysEvents.MessagesUpdate, new List<MessageUpdate>
-                {
-                    new MessageUpdate { Key = creationMsgKey, Update = new MessageUpdateModel { PollUpdates = [update] } },
-                });
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                logger?.Warn(new { ex.Message, creationMsgKey }, "failed to decrypt poll vote");
-            }
-        }
+            => MessageAddonProcessor.ProcessAsync(message, meId, meLid, getMessage, null, getPnForLid, getLidForPn, ev, logger);
 
         /// <summary>Baileys <c>updateMessageWithPollUpdate</c> (messages.ts): one vote per author, a vote without options retracts it.</summary>
         public static void UpdateMessageWithPollUpdate(WebMessageInfo msg, PollUpdate update)
