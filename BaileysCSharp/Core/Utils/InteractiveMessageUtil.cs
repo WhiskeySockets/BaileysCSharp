@@ -7,7 +7,7 @@ namespace BaileysCSharp.Core.Utils
     /// Port of the stanza side of Baileys <c>Utils/interactive-messages.ts</c>: the <c>&lt;biz&gt;</c> child WhatsApp requires on an
     /// outgoing buttons, list or interactive message. The message builders are a later part.
     /// </summary>
-    public static class InteractiveMessageUtil
+    public static partial class InteractiveMessageUtil
     {
         /// <summary>The <c>&lt;biz&gt;</c> flow name that accepts any button set on the receiving side.</summary>
         public const string MixedNativeFlow = "mixed";
@@ -74,7 +74,7 @@ namespace BaileysCSharp.Core.Utils
         }
 
         /// <summary>The wrappers the upstream <c>unwrap</c> looks through (up to 5 levels).</summary>
-        private static Message? Unwrap(Message? content)
+        internal static Message? Unwrap(Message? content)
         {
             for (var i = 0; i < 5 && content != null; i++)
             {

@@ -1,0 +1,1368 @@
+{
+ "builders": {
+  "quickReplies": {
+   "interactiveMessage": {
+    "header": {
+     "title": "Head",
+     "subtitle": "Sub",
+     "hasMediaAttachment": false
+    },
+    "body": {
+     "text": "Pick a size"
+    },
+    "footer": {
+     "text": "Shop"
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "quick_reply",
+       "buttonParamsJson": "{\"display_text\":\"Small\",\"id\":\"size_s\"}"
+      },
+      {
+       "name": "quick_reply",
+       "buttonParamsJson": "{\"display_text\":\"Large\",\"id\":\"size_l\"}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "cta": {
+   "interactiveMessage": {
+    "body": {
+     "text": "Links"
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "cta_url",
+       "buttonParamsJson": "{\"display_text\":\"Open\",\"url\":\"https://example.com/a?b=1&c=2\"}"
+      },
+      {
+       "name": "cta_url",
+       "buttonParamsJson": "{\"display_text\":\"Open2\",\"url\":\"https://example.com\",\"merchant_url\":\"https://merchant.example.com\"}"
+      },
+      {
+       "name": "cta_call",
+       "buttonParamsJson": "{\"display_text\":\"Call\",\"phone_number\":\"+27123456789\"}"
+      },
+      {
+       "name": "cta_copy",
+       "buttonParamsJson": "{\"display_text\":\"Copy\",\"copy_code\":\"CODE-1\"}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "singleSelect": {
+   "interactiveMessage": {
+    "body": {
+     "text": "Choose"
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "single_select",
+       "buttonParamsJson": "{\"title\":\"Menu\",\"sections\":[{\"title\":\"First\",\"highlight_label\":\"Popular\",\"rows\":[{\"header\":\"h1\",\"title\":\"Row 1\",\"description\":\"d1\",\"id\":\"r1\"},{\"header\":\"\",\"title\":\"Row 2\",\"description\":\"\",\"id\":\"r2\"}]},{\"rows\":[{\"header\":\"\",\"title\":\"Row 3\",\"description\":\"\",\"id\":\"r3\"}]}]}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "sendLocation": {
+   "interactiveMessage": {
+    "body": {
+     "text": "Where"
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "send_location",
+       "buttonParamsJson": "{\"display_text\":\"Share\"}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "sendLocationNoText": {
+   "interactiveMessage": {
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "send_location",
+       "buttonParamsJson": "{}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "custom": {
+   "interactiveMessage": {
+    "body": {
+     "text": "Custom"
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "galaxy_message",
+       "buttonParamsJson": "{\"flow_token\":\"t\",\"n\":1,\"ok\":true,\"nested\":{\"a\":[1,\"x\",null]}}"
+      },
+      {
+       "name": "review_and_pay",
+       "buttonParamsJson": "{\"x\":\"y\"}"
+      },
+      {
+       "name": "open_webview",
+       "buttonParamsJson": "{}"
+      }
+     ],
+     "messageParamsJson": "{\"k\":1}",
+     "messageVersion": 2
+    }
+   }
+  },
+  "escaping": {
+   "interactiveMessage": {
+    "body": {
+     "text": "Esc"
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "quick_reply",
+       "buttonParamsJson": "{\"display_text\":\"Hi <b>&'é中😀\\n\\t\\u0001\",\"id\":\"q\\\"1\\\\\"}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "imageHeader": {
+   "interactiveMessage": {
+    "header": {
+     "title": "T",
+     "hasMediaAttachment": true,
+     "imageMessage": {
+      "url": "https://m/img",
+      "mimetype": "image/jpeg",
+      "directPath": "/img"
+     }
+    },
+    "body": {
+     "text": "b"
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "quick_reply",
+       "buttonParamsJson": "{\"display_text\":\"A\",\"id\":\"a\"}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "videoHeader": {
+   "interactiveMessage": {
+    "header": {
+     "hasMediaAttachment": true,
+     "videoMessage": {
+      "url": "https://m/vid",
+      "mimetype": "video/mp4",
+      "directPath": "/vid"
+     }
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "quick_reply",
+       "buttonParamsJson": "{\"display_text\":\"A\",\"id\":\"a\"}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "documentHeader": {
+   "interactiveMessage": {
+    "header": {
+     "hasMediaAttachment": true,
+     "documentMessage": {
+      "url": "https://m/doc",
+      "mimetype": "application/pdf",
+      "fileName": "a.pdf",
+      "directPath": "/doc"
+     }
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "quick_reply",
+       "buttonParamsJson": "{\"display_text\":\"A\",\"id\":\"a\"}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "locationHeader": {
+   "interactiveMessage": {
+    "header": {
+     "hasMediaAttachment": true,
+     "locationMessage": {
+      "degreesLatitude": -26.2,
+      "degreesLongitude": 28.04,
+      "name": "Jozi"
+     }
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "quick_reply",
+       "buttonParamsJson": "{\"display_text\":\"A\",\"id\":\"a\"}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "thumbnailHeader": {
+   "interactiveMessage": {
+    "header": {
+     "title": "T",
+     "hasMediaAttachment": false,
+     "jpegThumbnail": "AQID"
+    },
+    "nativeFlowMessage": {
+     "buttons": [
+      {
+       "name": "quick_reply",
+       "buttonParamsJson": "{\"display_text\":\"A\",\"id\":\"a\"}"
+      }
+     ],
+     "messageVersion": 1
+    }
+   }
+  },
+  "carousel": {
+   "interactiveMessage": {
+    "body": {
+     "text": "Cards"
+    },
+    "carouselMessage": {
+     "cards": [
+      {
+       "header": {
+        "title": "C1",
+        "hasMediaAttachment": true,
+        "imageMessage": {
+         "url": "https://m/img",
+         "mimetype": "image/jpeg",
+         "directPath": "/img"
+        }
+       },
+       "body": {
+        "text": "cb1"
+       },
+       "footer": {
+        "text": "cf1"
+       },
+       "nativeFlowMessage": {
+        "buttons": [
+         {
+          "name": "cta_url",
+          "buttonParamsJson": "{\"display_text\":\"Go\",\"url\":\"https://x.y\"}"
+         }
+        ],
+        "messageVersion": 1
+       }
+      },
+      {
+       "header": {
+        "hasMediaAttachment": true,
+        "videoMessage": {
+         "url": "https://m/vid",
+         "mimetype": "video/mp4",
+         "directPath": "/vid"
+        }
+       },
+       "nativeFlowMessage": {
+        "buttons": [
+         {
+          "name": "quick_reply",
+          "buttonParamsJson": "{\"display_text\":\"Two\",\"id\":\"c2\"}"
+         }
+        ],
+        "messageVersion": 1
+       }
+      }
+     ],
+     "carouselCardType": 1,
+     "messageVersion": 1
+    }
+   }
+  },
+  "replyButtons": {
+   "buttonsMessage": {
+    "contentText": "Continue?",
+    "footerText": "Foot",
+    "buttons": [
+     {
+      "buttonId": "yes",
+      "buttonText": {
+       "displayText": "Yes"
+      },
+      "type": 1
+     },
+     {
+      "buttonId": "no",
+      "buttonText": {
+       "displayText": "No"
+      },
+      "type": 1
+     }
+    ],
+    "headerType": 1
+   }
+  },
+  "replyButtonsRaw": {
+   "buttonsMessage": {
+    "contentText": "Raw",
+    "buttons": [
+     {
+      "type": 1,
+      "buttonId": "x",
+      "buttonText": {
+       "displayText": "X"
+      }
+     },
+     {
+      "type": 2,
+      "buttonId": "y",
+      "buttonText": {
+       "displayText": "Y"
+      }
+     }
+    ],
+    "headerType": 1
+   }
+  },
+  "replyButtonsTitle": {
+   "buttonsMessage": {
+    "contentText": "Body",
+    "buttons": [
+     {
+      "buttonId": "a",
+      "buttonText": {
+       "displayText": "A"
+      },
+      "type": 1
+     }
+    ],
+    "headerType": 2,
+    "text": "Title"
+   }
+  },
+  "replyButtonsImage": {
+   "buttonsMessage": {
+    "contentText": "Caption",
+    "buttons": [
+     {
+      "buttonId": "a",
+      "buttonText": {
+       "displayText": "A"
+      },
+      "type": 1
+     }
+    ],
+    "headerType": 4,
+    "imageMessage": {
+     "url": "https://m/img",
+     "mimetype": "image/jpeg",
+     "directPath": "/img"
+    }
+   }
+  },
+  "replyButtonsVideo": {
+   "buttonsMessage": {
+    "contentText": "V",
+    "buttons": [
+     {
+      "buttonId": "a",
+      "buttonText": {
+       "displayText": "A"
+      },
+      "type": 1
+     }
+    ],
+    "headerType": 5,
+    "videoMessage": {
+     "url": "https://m/vid",
+     "mimetype": "video/mp4",
+     "directPath": "/vid"
+    }
+   }
+  },
+  "replyButtonsDocument": {
+   "buttonsMessage": {
+    "contentText": "D",
+    "buttons": [
+     {
+      "buttonId": "a",
+      "buttonText": {
+       "displayText": "A"
+      },
+      "type": 1
+     }
+    ],
+    "headerType": 3,
+    "documentMessage": {
+     "url": "https://m/doc",
+     "mimetype": "text/plain",
+     "fileName": "n.txt",
+     "directPath": "/doc"
+    }
+   }
+  },
+  "replyButtonsLocation": {
+   "buttonsMessage": {
+    "contentText": "L",
+    "buttons": [
+     {
+      "buttonId": "a",
+      "buttonText": {
+       "displayText": "A"
+      },
+      "type": 1
+     }
+    ],
+    "headerType": 6,
+    "locationMessage": {
+     "degreesLatitude": 1,
+     "degreesLongitude": 2
+    }
+   }
+  },
+  "template": {
+   "templateMessage": {
+    "hydratedTemplate": {
+     "hydratedContentText": "Hello",
+     "hydratedFooterText": "Foot",
+     "hydratedButtons": [
+      {
+       "index": 0,
+       "quickReplyButton": {
+        "displayText": "Q",
+        "id": "q"
+       }
+      },
+      {
+       "index": 1,
+       "urlButton": {
+        "displayText": "U",
+        "url": "https://u.example"
+       }
+      },
+      {
+       "index": 2,
+       "callButton": {
+        "displayText": "C",
+        "phoneNumber": "+1555"
+       }
+      },
+      {
+       "index": 9,
+       "quickReplyButton": {
+        "displayText": "R",
+        "id": "r"
+       }
+      },
+      {
+       "index": 4,
+       "callButton": {
+        "displayText": "C2",
+        "phoneNumber": "+2"
+       }
+      }
+     ],
+     "templateId": "tpl1",
+     "hydratedTitleText": "Head"
+    },
+    "hydratedFourRowTemplate": {
+     "hydratedContentText": "Hello",
+     "hydratedFooterText": "Foot",
+     "hydratedButtons": [
+      {
+       "index": 0,
+       "quickReplyButton": {
+        "displayText": "Q",
+        "id": "q"
+       }
+      },
+      {
+       "index": 1,
+       "urlButton": {
+        "displayText": "U",
+        "url": "https://u.example"
+       }
+      },
+      {
+       "index": 2,
+       "callButton": {
+        "displayText": "C",
+        "phoneNumber": "+1555"
+       }
+      },
+      {
+       "index": 9,
+       "quickReplyButton": {
+        "displayText": "R",
+        "id": "r"
+       }
+      },
+      {
+       "index": 4,
+       "callButton": {
+        "displayText": "C2",
+        "phoneNumber": "+2"
+       }
+      }
+     ],
+     "templateId": "tpl1",
+     "hydratedTitleText": "Head"
+    },
+    "templateId": "tpl1"
+   }
+  },
+  "templateImage": {
+   "templateMessage": {
+    "hydratedTemplate": {
+     "hydratedContentText": "Img",
+     "hydratedButtons": [
+      {
+       "index": 0,
+       "quickReplyButton": {
+        "displayText": "Q",
+        "id": "q"
+       }
+      }
+     ],
+     "imageMessage": {
+      "url": "https://m/img",
+      "mimetype": "image/jpeg",
+      "directPath": "/img"
+     }
+    },
+    "hydratedFourRowTemplate": {
+     "hydratedContentText": "Img",
+     "hydratedButtons": [
+      {
+       "index": 0,
+       "quickReplyButton": {
+        "displayText": "Q",
+        "id": "q"
+       }
+      }
+     ],
+     "imageMessage": {
+      "url": "https://m/img",
+      "mimetype": "image/jpeg",
+      "directPath": "/img"
+     }
+    }
+   }
+  },
+  "templateDocument": {
+   "templateMessage": {
+    "hydratedTemplate": {
+     "hydratedContentText": "Doc",
+     "hydratedButtons": [
+      {
+       "index": 0,
+       "quickReplyButton": {
+        "displayText": "Q",
+        "id": "q"
+       }
+      }
+     ],
+     "documentMessage": {
+      "url": "https://m/doc",
+      "mimetype": "application/pdf",
+      "directPath": "/doc"
+     }
+    },
+    "hydratedFourRowTemplate": {
+     "hydratedContentText": "Doc",
+     "hydratedButtons": [
+      {
+       "index": 0,
+       "quickReplyButton": {
+        "displayText": "Q",
+        "id": "q"
+       }
+      }
+     ],
+     "documentMessage": {
+      "url": "https://m/doc",
+      "mimetype": "application/pdf",
+      "directPath": "/doc"
+     }
+    }
+   }
+  },
+  "templateBare": {
+   "templateMessage": {
+    "hydratedTemplate": {
+     "hydratedContentText": "Bare",
+     "hydratedButtons": [
+      {
+       "index": 0,
+       "callButton": {
+        "displayText": "C",
+        "phoneNumber": "1"
+       }
+      }
+     ]
+    },
+    "hydratedFourRowTemplate": {
+     "hydratedContentText": "Bare",
+     "hydratedButtons": [
+      {
+       "index": 0,
+       "callButton": {
+        "displayText": "C",
+        "phoneNumber": "1"
+       }
+      }
+     ]
+    }
+   }
+  },
+  "list": {
+   "listMessage": {
+    "title": "T",
+    "description": "Pick",
+    "buttonText": "Open",
+    "footerText": "F",
+    "listType": 1,
+    "sections": [
+     {
+      "title": "S1",
+      "rows": [
+       {
+        "rowId": "a",
+        "title": "A",
+        "description": "da"
+       },
+       {
+        "rowId": "b",
+        "title": "B"
+       }
+      ]
+     },
+     {
+      "rows": [
+       {
+        "rowId": "c",
+        "title": "C",
+        "description": "dc"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "listMinimal": {
+   "listMessage": {
+    "description": "Pick",
+    "buttonText": "Open",
+    "listType": 1,
+    "sections": [
+     {
+      "rows": [
+       {
+        "rowId": "a",
+        "title": "A"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "nativeFlowResponse": {
+   "interactiveResponseMessage": {
+    "body": {
+     "text": "Sent"
+    },
+    "nativeFlowResponseMessage": {
+     "name": "galaxy_message",
+     "paramsJson": "{\"flow_token\":\"tok\",\"screen\":2}",
+     "version": 1
+    }
+   }
+  },
+  "nativeFlowResponseJson": {
+   "interactiveResponseMessage": {
+    "body": {
+     "text": ""
+    },
+    "nativeFlowResponseMessage": {
+     "name": "cta_url",
+     "paramsJson": "{\"raw\":true}",
+     "version": 3
+    }
+   }
+  },
+  "nativeFlowResponseDefaults": {
+   "interactiveResponseMessage": {
+    "body": {
+     "text": ""
+    },
+    "nativeFlowResponseMessage": {
+     "name": "x",
+     "paramsJson": "{}",
+     "version": 1
+    }
+   }
+  },
+  "buttonReplyTemplate": {
+   "templateButtonReplyMessage": {
+    "selectedDisplayText": "Go",
+    "selectedId": "q1",
+    "selectedIndex": 2
+   }
+  },
+  "buttonReplyTemplateCarousel": {
+   "templateButtonReplyMessage": {
+    "selectedDisplayText": "Go",
+    "selectedId": "q1",
+    "selectedIndex": 0,
+    "selectedCarouselCardIndex": 0
+   }
+  },
+  "buttonReplyPlain": {
+   "buttonsResponseMessage": {
+    "selectedButtonId": "yes",
+    "selectedDisplayText": "Yes",
+    "type": 1
+   }
+  },
+  "viewOnceInteractive": {
+   "viewOnceMessage": {
+    "message": {
+     "interactiveMessage": {
+      "header": {
+       "title": "Head",
+       "subtitle": "Sub",
+       "hasMediaAttachment": false
+      },
+      "body": {
+       "text": "Pick a size"
+      },
+      "footer": {
+       "text": "Shop"
+      },
+      "nativeFlowMessage": {
+       "buttons": [
+        {
+         "name": "quick_reply",
+         "buttonParamsJson": "{\"display_text\":\"Small\",\"id\":\"size_s\"}"
+        },
+        {
+         "name": "quick_reply",
+         "buttonParamsJson": "{\"display_text\":\"Large\",\"id\":\"size_l\"}"
+        }
+       ],
+       "messageVersion": 1
+      }
+     }
+    }
+   }
+  },
+  "viewOnceButtons": {
+   "viewOnceMessage": {
+    "message": {
+     "buttonsMessage": {
+      "contentText": "Continue?",
+      "footerText": "Foot",
+      "buttons": [
+       {
+        "buttonId": "yes",
+        "buttonText": {
+         "displayText": "Yes"
+        },
+        "type": 1
+       },
+       {
+        "buttonId": "no",
+        "buttonText": {
+         "displayText": "No"
+        },
+        "type": 1
+       }
+      ],
+      "headerType": 1
+     }
+    }
+   }
+  }
+ },
+ "responses": {
+  "buttons": {
+   "content": {
+    "buttonsResponseMessage": {
+     "selectedButtonId": "yes",
+     "selectedDisplayText": "Yes",
+     "contextInfo": {
+      "stanzaId": "ABC",
+      "participant": "1@s.whatsapp.net"
+     }
+    }
+   },
+   "asContent": {
+    "type": "buttons",
+    "id": "yes",
+    "text": "Yes",
+    "quotedId": "ABC",
+    "quotedParticipant": "1@s.whatsapp.net"
+   },
+   "asWebMessageInfo": {
+    "type": "buttons",
+    "id": "yes",
+    "text": "Yes",
+    "quotedId": "ABC",
+    "quotedParticipant": "1@s.whatsapp.net"
+   }
+  },
+  "buttonsEmpty": {
+   "content": {
+    "buttonsResponseMessage": {}
+   },
+   "asContent": {
+    "type": "buttons",
+    "id": "",
+    "text": ""
+   },
+   "asWebMessageInfo": {
+    "type": "buttons",
+    "id": "",
+    "text": ""
+   }
+  },
+  "template": {
+   "content": {
+    "templateButtonReplyMessage": {
+     "selectedId": "q",
+     "selectedDisplayText": "Q",
+     "selectedIndex": 3,
+     "contextInfo": {
+      "stanzaId": "ABC",
+      "participant": "1@s.whatsapp.net"
+     }
+    }
+   },
+   "asContent": {
+    "type": "template",
+    "id": "q",
+    "text": "Q",
+    "index": 3,
+    "quotedId": "ABC",
+    "quotedParticipant": "1@s.whatsapp.net"
+   },
+   "asWebMessageInfo": {
+    "type": "template",
+    "id": "q",
+    "text": "Q",
+    "index": 3,
+    "quotedId": "ABC",
+    "quotedParticipant": "1@s.whatsapp.net"
+   }
+  },
+  "templateCarousel": {
+   "content": {
+    "templateButtonReplyMessage": {
+     "selectedId": "q",
+     "selectedDisplayText": "Q",
+     "selectedIndex": 0,
+     "selectedCarouselCardIndex": 0
+    }
+   },
+   "asContent": {
+    "type": "template",
+    "id": "q",
+    "text": "Q",
+    "index": 0,
+    "carouselCardIndex": 0
+   },
+   "asWebMessageInfo": {
+    "type": "template",
+    "id": "q",
+    "text": "Q",
+    "index": 0,
+    "carouselCardIndex": 0
+   }
+  },
+  "templateEmpty": {
+   "content": {
+    "templateButtonReplyMessage": {}
+   },
+   "asContent": {
+    "type": "template",
+    "id": "",
+    "text": "",
+    "index": 0
+   },
+   "asWebMessageInfo": {
+    "type": "template",
+    "id": "",
+    "text": "",
+    "index": 0
+   }
+  },
+  "list": {
+   "content": {
+    "listResponseMessage": {
+     "title": "Row",
+     "description": "desc",
+     "singleSelectReply": {
+      "selectedRowId": "r1"
+     },
+     "contextInfo": {
+      "stanzaId": "L1"
+     }
+    }
+   },
+   "asContent": {
+    "type": "list",
+    "id": "r1",
+    "title": "Row",
+    "description": "desc",
+    "quotedId": "L1"
+   },
+   "asWebMessageInfo": {
+    "type": "list",
+    "id": "r1",
+    "title": "Row",
+    "description": "desc",
+    "quotedId": "L1"
+   }
+  },
+  "listEmpty": {
+   "content": {
+    "listResponseMessage": {}
+   },
+   "asContent": {
+    "type": "list",
+    "id": "",
+    "title": ""
+   },
+   "asWebMessageInfo": {
+    "type": "list",
+    "id": "",
+    "title": ""
+   }
+  },
+  "nativeSingleSelect": {
+   "content": {
+    "interactiveResponseMessage": {
+     "body": {
+      "text": "Row 1"
+     },
+     "nativeFlowResponseMessage": {
+      "name": "single_select",
+      "paramsJson": "{\"id\":\"row1\",\"title\":\"Row 1\"}",
+      "version": 3
+     },
+     "contextInfo": {
+      "stanzaId": "ABC",
+      "participant": "1@s.whatsapp.net"
+     }
+    }
+   },
+   "asContent": {
+    "type": "native_flow",
+    "name": "single_select",
+    "version": 3,
+    "paramsJson": "{\"id\":\"row1\",\"title\":\"Row 1\"}",
+    "params": {
+     "id": "row1",
+     "title": "Row 1"
+    },
+    "id": "row1",
+    "text": "Row 1",
+    "quotedId": "ABC",
+    "quotedParticipant": "1@s.whatsapp.net"
+   },
+   "asWebMessageInfo": {
+    "type": "native_flow",
+    "name": "single_select",
+    "version": 3,
+    "paramsJson": "{\"id\":\"row1\",\"title\":\"Row 1\"}",
+    "params": {
+     "id": "row1",
+     "title": "Row 1"
+    },
+    "id": "row1",
+    "text": "Row 1",
+    "quotedId": "ABC",
+    "quotedParticipant": "1@s.whatsapp.net"
+   }
+  },
+  "nativeNoId": {
+   "content": {
+    "interactiveResponseMessage": {
+     "nativeFlowResponseMessage": {
+      "name": "galaxy_message",
+      "paramsJson": "{\"flow_token\":\"t\"}"
+     }
+    }
+   },
+   "asContent": {
+    "type": "native_flow",
+    "name": "galaxy_message",
+    "paramsJson": "{\"flow_token\":\"t\"}",
+    "params": {
+     "flow_token": "t"
+    },
+    "text": ""
+   },
+   "asWebMessageInfo": {
+    "type": "native_flow",
+    "name": "galaxy_message",
+    "paramsJson": "{\"flow_token\":\"t\"}",
+    "params": {
+     "flow_token": "t"
+    },
+    "text": ""
+   }
+  },
+  "nativeNumericId": {
+   "content": {
+    "interactiveResponseMessage": {
+     "nativeFlowResponseMessage": {
+      "name": "x",
+      "paramsJson": "{\"id\":5}"
+     }
+    }
+   },
+   "asContent": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "{\"id\":5}",
+    "params": {
+     "id": 5
+    },
+    "text": ""
+   },
+   "asWebMessageInfo": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "{\"id\":5}",
+    "params": {
+     "id": 5
+    },
+    "text": ""
+   }
+  },
+  "nativeBadJson": {
+   "content": {
+    "interactiveResponseMessage": {
+     "nativeFlowResponseMessage": {
+      "name": "x",
+      "paramsJson": "{oops"
+     }
+    }
+   },
+   "asContent": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "{oops",
+    "text": ""
+   },
+   "asWebMessageInfo": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "{oops",
+    "text": ""
+   }
+  },
+  "nativeArray": {
+   "content": {
+    "interactiveResponseMessage": {
+     "nativeFlowResponseMessage": {
+      "name": "x",
+      "paramsJson": "[1,2]"
+     }
+    }
+   },
+   "asContent": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "[1,2]",
+    "params": [
+     1,
+     2
+    ],
+    "text": ""
+   },
+   "asWebMessageInfo": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "[1,2]",
+    "params": [
+     1,
+     2
+    ],
+    "text": ""
+   }
+  },
+  "nativeNullJson": {
+   "content": {
+    "interactiveResponseMessage": {
+     "nativeFlowResponseMessage": {
+      "name": "x",
+      "paramsJson": "null"
+     }
+    }
+   },
+   "asContent": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "null",
+    "params": null,
+    "text": ""
+   },
+   "asWebMessageInfo": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "null",
+    "params": null,
+    "text": ""
+   }
+  },
+  "nativeEmptyJson": {
+   "content": {
+    "interactiveResponseMessage": {
+     "nativeFlowResponseMessage": {
+      "name": "x",
+      "paramsJson": ""
+     }
+    }
+   },
+   "asContent": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "",
+    "text": ""
+   },
+   "asWebMessageInfo": {
+    "type": "native_flow",
+    "name": "x",
+    "paramsJson": "",
+    "text": ""
+   }
+  },
+  "nativeNoFlow": {
+   "content": {
+    "interactiveResponseMessage": {
+     "body": {
+      "text": "hi"
+     }
+    }
+   },
+   "asContent": {
+    "type": "native_flow",
+    "name": "",
+    "text": "hi"
+   },
+   "asWebMessageInfo": {
+    "type": "native_flow",
+    "name": "",
+    "text": "hi"
+   }
+  },
+  "wrappedEphemeral": {
+   "content": {
+    "ephemeralMessage": {
+     "message": {
+      "buttonsResponseMessage": {
+       "selectedButtonId": "w",
+       "selectedDisplayText": "W"
+      }
+     }
+    }
+   },
+   "asContent": {
+    "type": "buttons",
+    "id": "w",
+    "text": "W"
+   },
+   "asWebMessageInfo": {
+    "type": "buttons",
+    "id": "w",
+    "text": "W"
+   }
+  },
+  "wrappedViewOnce": {
+   "content": {
+    "viewOnceMessage": {
+     "message": {
+      "listResponseMessage": {
+       "title": "T",
+       "singleSelectReply": {
+        "selectedRowId": "v"
+       }
+      }
+     }
+    }
+   },
+   "asContent": {
+    "type": "list",
+    "id": "v",
+    "title": "T"
+   },
+   "asWebMessageInfo": {
+    "type": "list",
+    "id": "v",
+    "title": "T"
+   }
+  },
+  "wrappedDeviceSent": {
+   "content": {
+    "deviceSentMessage": {
+     "message": {
+      "buttonsResponseMessage": {
+       "selectedButtonId": "d"
+      }
+     }
+    }
+   },
+   "asContent": {
+    "type": "buttons",
+    "id": "d",
+    "text": ""
+   },
+   "asWebMessageInfo": {
+    "type": "buttons",
+    "id": "d",
+    "text": ""
+   }
+  },
+  "notAReply": {
+   "content": {
+    "conversation": "hello"
+   },
+   "asContent": null,
+   "asWebMessageInfo": null
+  },
+  "empty": {
+   "content": {},
+   "asContent": null,
+   "asWebMessageInfo": null
+  },
+  "nullInput": {
+   "content": null,
+   "asContent": null
+  }
+ },
+ "warnings": {
+  "ok10": [],
+  "tooManyQuick": [
+   {
+    "count": 11,
+    "max": 10,
+    "mixed": false,
+    "message": "native flow buttons break WhatsApp grouping rules; recipients may not see this message"
+   }
+  ],
+  "ok3Cta": [],
+  "tooManyCta": [
+   {
+    "count": 4,
+    "max": 3,
+    "mixed": false,
+    "message": "native flow buttons break WhatsApp grouping rules; recipients may not see this message"
+   }
+  ],
+  "mixedQuickFirst": [
+   {
+    "count": 2,
+    "max": 10,
+    "mixed": true,
+    "message": "native flow buttons break WhatsApp grouping rules; recipients may not see this message"
+   }
+  ],
+  "mixedCtaFirst": [
+   {
+    "count": 2,
+    "max": 3,
+    "mixed": true,
+    "message": "native flow buttons break WhatsApp grouping rules; recipients may not see this message"
+   }
+  ],
+  "custom4": [
+   {
+    "count": 4,
+    "max": 3,
+    "mixed": false,
+    "message": "native flow buttons break WhatsApp grouping rules; recipients may not see this message"
+   }
+  ],
+  "empty": []
+ },
+ "errors": {
+  "neither": {
+   "message": "Set exactly one of interactive.nativeFlow or interactive.carousel",
+   "status": 400
+  },
+  "both": {
+   "message": "Set exactly one of interactive.nativeFlow or interactive.carousel",
+   "status": 400
+  },
+  "twoMedia": {
+   "message": "An interactive header can carry only one of image, video, document or location",
+   "status": 400
+  },
+  "docNoMime": {
+   "message": "A document header needs a mimetype",
+   "status": 400
+  },
+  "emptyCarousel": {
+   "message": "A carousel needs at least one card",
+   "status": 400
+  },
+  "cardNoMedia": {
+   "message": "Each carousel card needs an image or video header",
+   "status": 400
+  },
+  "singleSelectEmpty": {
+   "message": "single_select needs at least one row",
+   "status": 400
+  },
+  "replyEmpty": {
+   "message": "buttons must not be empty",
+   "status": 400
+  },
+  "replyTwoMedia": {
+   "message": "A header can carry only one of image, video, document or location",
+   "status": 400
+  },
+  "replyDocNoMime": {
+   "message": "A document header needs a mimetype",
+   "status": 400
+  },
+  "templateEmpty": {
+   "message": "templateButtons must not be empty",
+   "status": 400
+  },
+  "listNoRows": {
+   "message": "A list needs at least one row",
+   "status": 400
+  }
+ }
+}

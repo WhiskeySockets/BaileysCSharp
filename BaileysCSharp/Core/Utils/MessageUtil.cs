@@ -1,6 +1,7 @@
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Types.Media;
 using BaileysCSharp.Core.Types.Sending;
+using BaileysCSharp.Core.Types.Sending.Interactive;
 using BaileysCSharp.Core.Types.Sending.Interfaces;
 using BaileysCSharp.Core.Types.Sending.Media;
 using BaileysCSharp.Core.Types.Sending.NonMedia;
@@ -128,7 +129,8 @@ namespace BaileysCSharp.Core.Utils
                 {
                     contextInfo.RemoteJid = quoted.Key.RemoteJid;
                 }
-                message.SetContextInfo(contextInfo);
+                // upstream sets it on the inner message, so a view once wrapper does not hide it
+                (NormalizeMessageContent(message) ?? message).SetContextInfo(contextInfo);
             }
 
             webmessage.Key = new MessageKey()
@@ -185,7 +187,63 @@ namespace BaileysCSharp.Core.Utils
         {
             var m = new Message();
 
-            if (message is TextMessageContent text)
+            // interactive content: contextInfo and mentions go on the inner message, before a view once wrapper
+            var interactiveHandled = false;
+            if (message is InteractiveMessageContent or ReplyButtonsMessageContent or TemplateMessageContent or ListMessageContent
+                or NativeFlowResponseMessageContent or ButtonReplyMessageContent)
+            {
+                interactiveHandled = true;
+                var prepareMedia = new InteractiveMessageUtil.InteractiveMediaPreparer(media => PrepareWAMessageMedia(media, options));
+                ContextInfo? contentContext = null;
+                switch (message)
+                {
+                    case InteractiveMessageContent interactive:
+                        contentContext = interactive.ContextInfo;
+                        m.InteractiveMessage = await InteractiveMessageUtil.BuildInteractiveMessage(interactive.Interactive, prepareMedia, options?.Logger).ConfigureAwait(false);
+                        break;
+                    case ReplyButtonsMessageContent replyButtons:
+                        contentContext = replyButtons.ContextInfo;
+                        m.ButtonsMessage = await InteractiveMessageUtil.BuildButtonsMessage(replyButtons.ReplyButtons, prepareMedia).ConfigureAwait(false);
+                        break;
+                    case TemplateMessageContent template:
+                        contentContext = template.ContextInfo;
+                        m.TemplateMessage = await InteractiveMessageUtil.BuildTemplateMessage(template.Template, prepareMedia).ConfigureAwait(false);
+                        break;
+                    case ListMessageContent list:
+                        contentContext = list.ContextInfo;
+                        m.ListMessage = InteractiveMessageUtil.BuildListMessage(list.List);
+                        break;
+                    case NativeFlowResponseMessageContent response:
+                        contentContext = response.ContextInfo;
+                        m.InteractiveResponseMessage = InteractiveMessageUtil.BuildNativeFlowResponse(response.NativeFlowResponse);
+                        break;
+                    case ButtonReplyMessageContent reply:
+                        if (reply.Type == ButtonReplyType.Template)
+                        {
+                            var templateReply = new TemplateButtonReplyMessage
+                            {
+                                SelectedDisplayText = reply.ButtonReply.DisplayText,
+                                SelectedId = reply.ButtonReply.Id,
+                                SelectedIndex = reply.ButtonReply.Index,
+                            };
+                            if (reply.ButtonReply.CarouselCardIndex != null) templateReply.SelectedCarouselCardIndex = reply.ButtonReply.CarouselCardIndex.Value;
+                            m.TemplateButtonReplyMessage = templateReply;
+                        }
+                        else
+                        {
+                            m.ButtonsResponseMessage = new ButtonsResponseMessage
+                            {
+                                SelectedButtonId = reply.ButtonReply.Id,
+                                SelectedDisplayText = reply.ButtonReply.DisplayText,
+                                Type = ButtonsResponseMessage.Types.Type.DisplayText,
+                            };
+                        }
+                        break;
+                }
+
+                ApplyInteractiveContext(m, message as IMentionable, contentContext);
+            }
+            else if (message is TextMessageContent text)
             {
                 var extContent = new ExtendedTextMessage()
                 {
@@ -248,15 +306,12 @@ namespace BaileysCSharp.Core.Utils
             {
                 m = new Message()
                 {
-                    ViewOnceMessage =
-                    {
-                        Message = m
-                    }
+                    ViewOnceMessage = new FutureProofMessage { Message = m }
                 };
             }
 
             // Works
-            if (message is IMentionable mentionable && mentionable.Mentions?.Length > 0)
+            if (!interactiveHandled && message is IMentionable mentionable && mentionable.Mentions?.Length > 0)
             {
                 var contentType = GetContentType(m);
                 if (contentType != null)
@@ -267,6 +322,7 @@ namespace BaileysCSharp.Core.Utils
                 }
             }
 
+#pragma warning disable CS0618 // legacy IButtonable path, superseded by ReplyButtonsMessageContent
             if (message is IButtonable buttonable && buttonable.Buttons?.Length > 0)
             {
                 var buttonsMessage = new ButtonsMessage()
@@ -288,6 +344,7 @@ namespace BaileysCSharp.Core.Utils
                     ButtonsMessage = buttonsMessage
                 };
             }
+#pragma warning restore CS0618
 
             // Baileys: every message that carries a reporting token gets a random 32 byte message secret
             if (ReportingUtils.ShouldIncludeReportingToken(m))
@@ -311,7 +368,37 @@ namespace BaileysCSharp.Core.Utils
             {typeof(DocumentMessageContent).Name,"Document" }
         };
 
-        private static async Task<Message> PrepareWAMessageMedia<T>(T message, IMediaGenerationOptions? options) where T : AnyMediaMessageContent
+        /// <summary>Baileys: mentions replace <c>mentionedJid</c>, then the content's contextInfo is merged over the message's own.</summary>
+        private static void ApplyInteractiveContext(Message m, IMentionable? mentionable, ContextInfo? contextInfo)
+        {
+            var target = (IContextable?)m.InteractiveMessage ?? (IContextable?)m.ButtonsMessage ?? (IContextable?)m.TemplateMessage
+                ?? (IContextable?)m.ListMessage ?? (IContextable?)m.InteractiveResponseMessage;
+            if (target == null)
+            {
+                return;
+            }
+
+            if (mentionable?.Mentions is { Length: > 0 } mentions)
+            {
+                target.ContextInfo ??= new ContextInfo();
+                target.ContextInfo.MentionedJid.Clear();
+                target.ContextInfo.MentionedJid.AddRange(mentions);
+            }
+
+            if (contextInfo != null)
+            {
+                if (target.ContextInfo == null)
+                {
+                    target.ContextInfo = contextInfo;
+                }
+                else
+                {
+                    target.ContextInfo.MergeFrom(contextInfo);
+                }
+            }
+        }
+
+        internal static async Task<Message> PrepareWAMessageMedia<T>(T message, IMediaGenerationOptions? options) where T : AnyMediaMessageContent
         {
             var key = message.GetType().Name;
             if (!MEDIA_KEYS.TryGetValue(key, out string? mediaType))

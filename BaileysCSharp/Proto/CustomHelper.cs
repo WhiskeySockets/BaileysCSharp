@@ -58,6 +58,12 @@ namespace Proto
 
             }
 
+            public sealed partial class InteractiveMessage : IContextable { }
+            public sealed partial class ButtonsMessage : IContextable { }
+            public sealed partial class TemplateMessage : IContextable { }
+            public sealed partial class ListMessage : IContextable { }
+            public sealed partial class InteractiveResponseMessage : IContextable { }
+
             public sealed partial class AudioMessage : IContextable
             {
 
