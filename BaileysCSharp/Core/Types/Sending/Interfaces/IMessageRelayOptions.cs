@@ -34,5 +34,8 @@ namespace BaileysCSharp.Core.Types.Sending.Interfaces
 
         /// <summary>Wait for the server ack of a channel post too (an edit or delete always waits).</summary>
         public bool AwaitServerAck { get; set; }
+
+        /// <summary>Baileys <c>groupStatus</c>: marks the stanza as a group status (<c>&lt;meta is_group_status="true"/&gt;</c>); the jid must be a group. A retry resend of a group status carries the flag too.</summary>
+        public bool GroupStatus { get; set; }
     }
 }

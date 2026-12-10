@@ -382,7 +382,7 @@ namespace BaileysCSharp.Tests.Socket
         {
             using var rig = new Rig();
             await rig.ConnectAsync();
-            var sent = await rig.Socket.SendNewsletterMessage(Channel, new NewsletterPollMessage { Name = "q", Values = ["a", "b"], SelectableCount = 2, ContentType = NewsletterPollContentType.Image });
+            var sent = await rig.Socket.SendNewsletterMessage(Channel, new NewsletterPollMessage { Name = "q", Values = ["a", "b"], SelectableCount = 2, ContentType = NewsletterPollContentType.Image, OptionImageHashes = [new byte[32], new byte[32]] });
             var stanza = rig.Stanza(sent!.Key.Id);
             Assert.That(Child(stanza, "meta").getattr("contenttype"), Is.EqualTo("image"));
             Assert.That(Plaintext(stanza).PollCreationMessageV3, Is.Not.Null, "image polls are v3");

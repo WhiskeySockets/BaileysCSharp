@@ -34,7 +34,8 @@ namespace BaileysCSharp.Core.Utils
         public int PhoneRequests { get; set; }
     }
 
-    public sealed record RecentMessage(Message Message, long Timestamp);
+    /// <summary>A cached sent message; <see cref="GroupStatus"/> is set for a message sent as a group status, so its retry resend is flagged again.</summary>
+    public sealed record RecentMessage(Message Message, long Timestamp, bool GroupStatus = false);
 
     public readonly record struct SessionRecreateDecision(bool Recreate, string Reason);
 
@@ -84,6 +85,9 @@ namespace BaileysCSharp.Core.Utils
         /// <summary>Number of sent messages cached for handling retry receipts.</summary>
         public const int RecentMessagesSize = 512;
         public static readonly TimeSpan RecentMessagesTtl = TimeSpan.FromMinutes(5);
+        /// <summary>Baileys <c>groupStatusIds</c>: size and TTL of the group status memory.</summary>
+        public const int GroupStatusIdsSize = 1024;
+        public static readonly TimeSpan GroupStatusIdsTtl = TimeSpan.FromMinutes(15);
         /// <summary>Minimum time between non-MAC session recreations of one jid.</summary>
         public static readonly TimeSpan RecreateSessionTimeout = TimeSpan.FromHours(1);
         public static readonly TimeSpan RetryCounterTtl = TimeSpan.FromMinutes(15);
@@ -101,6 +105,9 @@ namespace BaileysCSharp.Core.Utils
         private int _maxMsgRetryCount;
 
         private readonly LruTtlCache<string, RecentMessage> _recentMessages;
+        // chat and message ids of messages sent as a group status. Kept apart from the recent messages because that entry can be dropped while
+        // other recipient devices may still ask for a resend that must carry is_group_status again
+        private readonly LruTtlCache<string, bool> _groupStatusIds;
         private readonly Dictionary<string, string> _messageKeyIndex = new(StringComparer.Ordinal);
         private readonly LruTtlCache<string, long> _sessionRecreateHistory;
         private readonly ICounterStore _retryCounters;
@@ -117,6 +124,7 @@ namespace BaileysCSharp.Core.Utils
             _time = timeProvider ?? TimeProvider.System;
 
             _recentMessages = new LruTtlCache<string, RecentMessage>(recentMessagesSize, RecentMessagesTtl, _time, updateAgeOnGet: false, onRemoved: OnRecentMessageRemoved);
+            _groupStatusIds = new LruTtlCache<string, bool>(GroupStatusIdsSize, GroupStatusIdsTtl, _time, updateAgeOnGet: false);
             _sessionRecreateHistory = new LruTtlCache<string, long>(CounterCacheSize, RecreateSessionTimeout * 2, _time, false);
             _retryCounters = counterCache != null ? new ExternalCounterStore(counterCache) : new LruCounterStore(new LruTtlCache<string, int>(CounterCacheSize, RetryCounterTtl, _time, updateAgeOnGet: true));
             _baseKeys = new LruTtlCache<string, byte[]>(BaseKeyCacheSize, RetryCounterTtl, _time, false);
@@ -165,15 +173,28 @@ namespace BaileysCSharp.Core.Utils
         }
 
         /// <summary>Adds a sent/received message to the cache for retry handling.</summary>
-        public void AddRecentMessage(string to, string id, Message message)
+        public void AddRecentMessage(string to, string id, Message message, bool groupStatus = false)
         {
             lock (_gate)
             {
                 var key = KeyToString(to, id);
-                _recentMessages.Set(key, new RecentMessage(message, _time.GetUtcNow().ToUnixTimeMilliseconds()));
+                _recentMessages.Set(key, new RecentMessage(message, _time.GetUtcNow().ToUnixTimeMilliseconds(), groupStatus));
                 _messageKeyIndex[id] = key;
+                if (groupStatus)
+                {
+                    _groupStatusIds.Set(key, true);
+                }
             }
             _logger.Debug($"Added message to retry cache: {to}/{id}");
+        }
+
+        /// <summary>Baileys <c>isGroupStatusMessage</c>: true when the message was sent as a group status, even after its cache entry was removed.</summary>
+        public bool IsGroupStatusMessage(string to, string id)
+        {
+            lock (_gate)
+            {
+                return _groupStatusIds.TryGet(KeyToString(to, id), out _);
+            }
         }
 
         public RecentMessage? GetRecentMessage(string to, string id)
@@ -423,6 +444,7 @@ namespace BaileysCSharp.Core.Utils
             lock (_gate)
             {
                 _recentMessages.Clear();
+                _groupStatusIds.Clear();
                 _messageKeyIndex.Clear();
                 _sessionRecreateHistory.Clear();
                 _retryCounters.Clear();

@@ -1,0 +1,933 @@
+{
+  "cases": {
+    "conversation": {
+      "conversation": "hello"
+    },
+    "extendedText": {
+      "extendedTextMessage": {
+        "text": "hi",
+        "contextInfo": {
+          "stanzaId": "Q1"
+        }
+      }
+    },
+    "image": {
+      "imageMessage": {
+        "caption": "cap",
+        "mimetype": "image/jpeg"
+      }
+    },
+    "imageWithContext": {
+      "imageMessage": {
+        "caption": "cap",
+        "contextInfo": {
+          "mentionedJid": [
+            "1@s.whatsapp.net"
+          ]
+        }
+      }
+    },
+    "video": {
+      "videoMessage": {
+        "mimetype": "video/mp4"
+      }
+    },
+    "viewOnceImage": {
+      "viewOnceMessage": {
+        "message": {
+          "imageMessage": {
+            "caption": "v"
+          }
+        }
+      }
+    },
+    "viewOnceV2Image": {
+      "viewOnceMessageV2": {
+        "message": {
+          "videoMessage": {
+            "caption": "v"
+          }
+        }
+      }
+    },
+    "documentWithCaption": {
+      "documentWithCaptionMessage": {
+        "message": {
+          "documentMessage": {
+            "fileName": "a.pdf"
+          }
+        }
+      }
+    },
+    "withMessageContextInfo": {
+      "conversation": "ctx",
+      "messageContextInfo": {
+        "messageSecret": "AAAA"
+      }
+    },
+    "poll": {
+      "pollCreationMessageV3": {
+        "name": "p",
+        "options": [
+          {
+            "optionName": "a"
+          }
+        ]
+      },
+      "messageContextInfo": {
+        "messageSecret": "AAAA"
+      }
+    },
+    "reaction": {
+      "reactionMessage": {
+        "text": "x",
+        "key": {
+          "id": "A"
+        }
+      }
+    },
+    "encReaction": {
+      "encReactionMessage": {
+        "targetMessageKey": {
+          "id": "A"
+        }
+      }
+    },
+    "protocolRevoke": {
+      "protocolMessage": {
+        "type": 0,
+        "key": {
+          "id": "A"
+        }
+      }
+    },
+    "pollUpdate": {
+      "pollUpdateMessage": {
+        "pollCreationMessageKey": {
+          "id": "A"
+        }
+      }
+    },
+    "ephemeralProtocol": {
+      "ephemeralMessage": {
+        "message": {
+          "protocolMessage": {
+            "type": 0
+          }
+        }
+      }
+    },
+    "viewOnceProtocol": {
+      "viewOnceMessage": {
+        "message": {
+          "protocolMessage": {
+            "type": 0
+          }
+        }
+      }
+    },
+    "ephemeralImage": {
+      "ephemeralMessage": {
+        "message": {
+          "imageMessage": {
+            "caption": "e"
+          }
+        }
+      }
+    },
+    "alreadyWrapped": {
+      "groupStatusMessageV2": {
+        "message": {
+          "imageMessage": {}
+        }
+      }
+    },
+    "keepInChat": {
+      "keepInChatMessage": {
+        "key": {
+          "id": "A"
+        }
+      }
+    },
+    "empty": {}
+  },
+  "typeCases": {
+    "text": {
+      "conversation": "x"
+    },
+    "extText": {
+      "extendedTextMessage": {
+        "text": "x"
+      }
+    },
+    "image": {
+      "imageMessage": {}
+    },
+    "video": {
+      "videoMessage": {}
+    },
+    "gif": {
+      "videoMessage": {
+        "gifPlayback": true
+      }
+    },
+    "ptt": {
+      "audioMessage": {
+        "ptt": true
+      }
+    },
+    "audio": {
+      "audioMessage": {}
+    },
+    "sticker": {
+      "stickerMessage": {}
+    },
+    "document": {
+      "documentMessage": {}
+    },
+    "contact": {
+      "contactMessage": {}
+    },
+    "contacts": {
+      "contactsArrayMessage": {}
+    },
+    "location": {
+      "locationMessage": {}
+    },
+    "liveLocation": {
+      "liveLocationMessage": {}
+    },
+    "list": {
+      "listMessage": {}
+    },
+    "buttons": {
+      "buttonsMessage": {}
+    },
+    "interactive": {
+      "interactiveMessage": {}
+    },
+    "reaction": {
+      "reactionMessage": {}
+    },
+    "encReaction": {
+      "encReactionMessage": {}
+    },
+    "pollV1": {
+      "pollCreationMessage": {}
+    },
+    "pollV2": {
+      "pollCreationMessageV2": {}
+    },
+    "pollV3": {
+      "pollCreationMessageV3": {}
+    },
+    "pollV5": {
+      "pollCreationMessageV5": {}
+    },
+    "pollUpdate": {
+      "pollUpdateMessage": {}
+    },
+    "event": {
+      "eventMessage": {}
+    },
+    "viewOnceImage": {
+      "viewOnceMessage": {
+        "message": {
+          "imageMessage": {}
+        }
+      }
+    },
+    "ephemeralVideo": {
+      "ephemeralMessage": {
+        "message": {
+          "videoMessage": {}
+        }
+      }
+    },
+    "documentWithCaption": {
+      "documentWithCaptionMessage": {
+        "message": {
+          "documentMessage": {}
+        }
+      }
+    },
+    "edited": {
+      "editedMessage": {
+        "message": {
+          "conversation": "x"
+        }
+      }
+    },
+    "protocolRevoke": {
+      "protocolMessage": {
+        "type": 0
+      }
+    },
+    "protocolEdit": {
+      "protocolMessage": {
+        "type": 14,
+        "editedMessage": {
+          "conversation": "x"
+        }
+      }
+    },
+    "listResponse": {
+      "listResponseMessage": {}
+    },
+    "buttonsResponse": {
+      "buttonsResponseMessage": {}
+    },
+    "order": {
+      "orderMessage": {}
+    },
+    "product": {
+      "productMessage": {}
+    },
+    "nativeFlowResponse": {
+      "interactiveResponseMessage": {}
+    },
+    "groupInvite": {
+      "groupInviteMessage": {}
+    },
+    "historyBundle": {
+      "messageHistoryBundle": {}
+    },
+    "groupStatusImage": {
+      "groupStatusMessageV2": {
+        "message": {
+          "imageMessage": {}
+        }
+      }
+    },
+    "groupStatusPoll": {
+      "groupStatusMessageV2": {
+        "message": {
+          "pollCreationMessageV3": {}
+        }
+      }
+    },
+    "groupStatusText": {
+      "groupStatusMessageV2": {
+        "message": {
+          "extendedTextMessage": {}
+        }
+      }
+    },
+    "associatedChildImage": {
+      "associatedChildMessage": {
+        "message": {
+          "imageMessage": {}
+        }
+      },
+      "messageContextInfo": {
+        "messageAssociation": {
+          "associationType": 10
+        }
+      }
+    },
+    "mediaPollChild": {
+      "pollCreationOptionImageMessage": {
+        "message": {
+          "imageMessage": {}
+        }
+      }
+    },
+    "statusMention": {
+      "statusMentionMessage": {
+        "message": {
+          "protocolMessage": {
+            "type": 25
+          }
+        }
+      }
+    },
+    "groupStatusMention": {
+      "groupStatusMentionMessage": {
+        "message": {
+          "protocolMessage": {
+            "type": 25
+          }
+        }
+      }
+    },
+    "ptv": {
+      "ptvMessage": {}
+    },
+    "albumMessage": {
+      "albumMessage": {}
+    },
+    "empty": {}
+  },
+  "wrap": {
+    "conversation": {
+      "groupStatusMessageV2": {
+        "message": {
+          "extendedTextMessage": {
+            "text": "hello",
+            "contextInfo": {
+              "isGroupStatus": true
+            }
+          }
+        }
+      }
+    },
+    "extendedText": {
+      "groupStatusMessageV2": {
+        "message": {
+          "extendedTextMessage": {
+            "text": "hi",
+            "contextInfo": {
+              "stanzaId": "Q1",
+              "isGroupStatus": true
+            }
+          }
+        }
+      }
+    },
+    "image": {
+      "groupStatusMessageV2": {
+        "message": {
+          "imageMessage": {
+            "caption": "cap",
+            "mimetype": "image/jpeg",
+            "contextInfo": {
+              "isGroupStatus": true
+            }
+          }
+        }
+      }
+    },
+    "imageWithContext": {
+      "groupStatusMessageV2": {
+        "message": {
+          "imageMessage": {
+            "caption": "cap",
+            "contextInfo": {
+              "mentionedJid": [
+                "1@s.whatsapp.net"
+              ],
+              "isGroupStatus": true
+            }
+          }
+        }
+      }
+    },
+    "video": {
+      "groupStatusMessageV2": {
+        "message": {
+          "videoMessage": {
+            "mimetype": "video/mp4",
+            "contextInfo": {
+              "isGroupStatus": true
+            }
+          }
+        }
+      }
+    },
+    "viewOnceImage": {
+      "groupStatusMessageV2": {
+        "message": {
+          "viewOnceMessage": {
+            "message": {
+              "imageMessage": {
+                "caption": "v",
+                "contextInfo": {
+                  "isGroupStatus": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "viewOnceV2Image": {
+      "groupStatusMessageV2": {
+        "message": {
+          "viewOnceMessageV2": {
+            "message": {
+              "videoMessage": {
+                "caption": "v",
+                "contextInfo": {
+                  "isGroupStatus": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "documentWithCaption": {
+      "groupStatusMessageV2": {
+        "message": {
+          "documentWithCaptionMessage": {
+            "message": {
+              "documentMessage": {
+                "fileName": "a.pdf",
+                "contextInfo": {
+                  "isGroupStatus": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "withMessageContextInfo": {
+      "groupStatusMessageV2": {
+        "message": {
+          "extendedTextMessage": {
+            "text": "ctx",
+            "contextInfo": {
+              "isGroupStatus": true
+            }
+          }
+        }
+      },
+      "messageContextInfo": {
+        "messageSecret": "AAAA"
+      }
+    },
+    "poll": {
+      "groupStatusMessageV2": {
+        "message": {
+          "pollCreationMessageV3": {
+            "name": "p",
+            "options": [
+              {
+                "optionName": "a"
+              }
+            ],
+            "contextInfo": {
+              "isGroupStatus": true
+            }
+          }
+        }
+      },
+      "messageContextInfo": {
+        "messageSecret": "AAAA"
+      }
+    },
+    "reaction": {
+      "reactionMessage": {
+        "text": "x",
+        "key": {
+          "id": "A"
+        }
+      }
+    },
+    "encReaction": {
+      "encReactionMessage": {
+        "targetMessageKey": {
+          "id": "A"
+        }
+      }
+    },
+    "protocolRevoke": {
+      "protocolMessage": {
+        "type": 0,
+        "key": {
+          "id": "A"
+        }
+      }
+    },
+    "pollUpdate": {
+      "pollUpdateMessage": {
+        "pollCreationMessageKey": {
+          "id": "A"
+        }
+      }
+    },
+    "ephemeralProtocol": {
+      "ephemeralMessage": {
+        "message": {
+          "protocolMessage": {
+            "type": 0
+          }
+        }
+      }
+    },
+    "viewOnceProtocol": {
+      "viewOnceMessage": {
+        "message": {
+          "protocolMessage": {
+            "type": 0
+          }
+        }
+      }
+    },
+    "ephemeralImage": {
+      "groupStatusMessageV2": {
+        "message": {
+          "ephemeralMessage": {
+            "message": {
+              "imageMessage": {
+                "caption": "e",
+                "contextInfo": {
+                  "isGroupStatus": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "alreadyWrapped": {
+      "groupStatusMessageV2": {
+        "message": {
+          "imageMessage": {}
+        }
+      }
+    },
+    "keepInChat": {
+      "keepInChatMessage": {
+        "key": {
+          "id": "A"
+        }
+      }
+    },
+    "empty": {
+      "groupStatusMessageV2": {
+        "message": {}
+      }
+    }
+  },
+  "addon": {
+    "conversation": false,
+    "extendedText": false,
+    "image": false,
+    "imageWithContext": false,
+    "video": false,
+    "viewOnceImage": false,
+    "viewOnceV2Image": false,
+    "documentWithCaption": false,
+    "withMessageContextInfo": false,
+    "poll": false,
+    "reaction": true,
+    "encReaction": true,
+    "protocolRevoke": true,
+    "pollUpdate": true,
+    "ephemeralProtocol": true,
+    "viewOnceProtocol": true,
+    "ephemeralImage": false,
+    "alreadyWrapped": true,
+    "keepInChat": true,
+    "empty": false
+  },
+  "hasWrapper": {
+    "conversation": false,
+    "extendedText": false,
+    "image": false,
+    "imageWithContext": false,
+    "video": false,
+    "viewOnceImage": false,
+    "viewOnceV2Image": false,
+    "documentWithCaption": false,
+    "withMessageContextInfo": false,
+    "poll": false,
+    "reaction": false,
+    "encReaction": false,
+    "protocolRevoke": false,
+    "pollUpdate": false,
+    "ephemeralProtocol": false,
+    "viewOnceProtocol": false,
+    "ephemeralImage": false,
+    "alreadyWrapped": true,
+    "keepInChat": false,
+    "empty": false
+  },
+  "mention": {
+    "group": {
+      "groupStatusMentionMessage": {
+        "message": {
+          "protocolMessage": {
+            "key": {
+              "remoteJid": "status@broadcast",
+              "fromMe": true,
+              "id": "STATUS1"
+            },
+            "type": 25
+          }
+        }
+      }
+    },
+    "user": {
+      "statusMentionMessage": {
+        "message": {
+          "protocolMessage": {
+            "key": {
+              "remoteJid": "status@broadcast",
+              "fromMe": true,
+              "id": "STATUS1"
+            },
+            "type": 25
+          }
+        }
+      }
+    },
+    "lid": {
+      "statusMentionMessage": {
+        "message": {
+          "protocolMessage": {
+            "key": {
+              "remoteJid": "status@broadcast",
+              "fromMe": true,
+              "id": "STATUS1"
+            },
+            "type": 25
+          }
+        }
+      }
+    },
+    "noIdError": "Status mention needs the status message ID"
+  },
+  "mentionMeta": {
+    "120363000000000001@g.us": {
+      "is_group_status_mention": "true"
+    },
+    "27123456789@s.whatsapp.net": {
+      "is_status_mention": "true"
+    },
+    "150641817182376@lid": {
+      "is_status_mention": "true"
+    }
+  },
+  "getMention": {
+    "group": {
+      "statusId": "STATUS1",
+      "statusKey": {
+        "remoteJid": "status@broadcast",
+        "fromMe": true,
+        "id": "STATUS1"
+      },
+      "isGroupMention": true
+    },
+    "user": {
+      "statusId": "STATUS1",
+      "statusKey": {
+        "remoteJid": "status@broadcast",
+        "fromMe": true,
+        "id": "STATUS1"
+      },
+      "isGroupMention": false
+    },
+    "none": null
+  },
+  "optionHash": [
+    {
+      "name": "Red",
+      "imageHashHex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "optionHash": "e27edbea13a2ad82b56d0b4558ce13392d53e7e2df98491c74a296ab360e5ee6"
+    },
+    {
+      "name": "Green",
+      "imageHashHex": "0101010101010101010101010101010101010101010101010101010101010101",
+      "optionHash": "f2e23ce1f1a2856a5143edef0681de214f2327c7b88f4297b3101369ba917cd7"
+    },
+    {
+      "name": "Blue",
+      "imageHashHex": "340c7694457e158e70156a6e9c8b918bb25ef2fa42cbfc773a62574074d69d4e",
+      "optionHash": "9d56420e39f4071fd3f749d11d22be42483072fb73725658021aa15fd79a4a4b"
+    },
+    {
+      "name": "Ünïcode ✓",
+      "imageHashHex": "d4cfee3fb22a1398c6bbe4f60d3adf9f35217cb26c1cb729a63ad9934c4820a1",
+      "optionHash": "b65e3b7e75faede846dfdd2acab71be6cf714d164cb24c9ac00349a1854766ea"
+    },
+    {
+      "name": "",
+      "imageHashHex": "fffefdfcfbfaf9f8f7f6f5f4f3f2f1f0efeeedecebeae9e8e7e6e5e4e3e2e1e0",
+      "optionHash": "9ba762ec8222b3430b3ad28383e0c7c7fb1fc67b1409466336c1736d5c74306c"
+    }
+  ],
+  "messageType": {
+    "text": {
+      "type": "text",
+      "media": ""
+    },
+    "extText": {
+      "type": "text",
+      "media": ""
+    },
+    "image": {
+      "type": "media",
+      "media": "image"
+    },
+    "video": {
+      "type": "media",
+      "media": "video"
+    },
+    "gif": {
+      "type": "media",
+      "media": "gif"
+    },
+    "ptt": {
+      "type": "media",
+      "media": "ptt"
+    },
+    "audio": {
+      "type": "media",
+      "media": "audio"
+    },
+    "sticker": {
+      "type": "media",
+      "media": "sticker"
+    },
+    "document": {
+      "type": "media",
+      "media": "document"
+    },
+    "contact": {
+      "type": "media",
+      "media": "vcard"
+    },
+    "contacts": {
+      "type": "media",
+      "media": "contact_array"
+    },
+    "location": {
+      "type": "text",
+      "media": ""
+    },
+    "liveLocation": {
+      "type": "media",
+      "media": "livelocation"
+    },
+    "list": {
+      "type": "media",
+      "media": "list"
+    },
+    "buttons": {
+      "type": "text",
+      "media": ""
+    },
+    "interactive": {
+      "type": "text",
+      "media": ""
+    },
+    "reaction": {
+      "type": "reaction",
+      "media": ""
+    },
+    "encReaction": {
+      "type": "reaction",
+      "media": ""
+    },
+    "pollV1": {
+      "type": "poll",
+      "media": ""
+    },
+    "pollV2": {
+      "type": "poll",
+      "media": ""
+    },
+    "pollV3": {
+      "type": "poll",
+      "media": ""
+    },
+    "pollV5": {
+      "type": "text",
+      "media": ""
+    },
+    "pollUpdate": {
+      "type": "poll",
+      "media": ""
+    },
+    "event": {
+      "type": "event",
+      "media": ""
+    },
+    "viewOnceImage": {
+      "type": "media",
+      "media": ""
+    },
+    "ephemeralVideo": {
+      "type": "media",
+      "media": ""
+    },
+    "documentWithCaption": {
+      "type": "media",
+      "media": ""
+    },
+    "edited": {
+      "type": "text",
+      "media": ""
+    },
+    "protocolRevoke": {
+      "type": "text",
+      "media": ""
+    },
+    "protocolEdit": {
+      "type": "text",
+      "media": ""
+    },
+    "listResponse": {
+      "type": "media",
+      "media": "list_response"
+    },
+    "buttonsResponse": {
+      "type": "media",
+      "media": "buttons_response"
+    },
+    "order": {
+      "type": "media",
+      "media": "order"
+    },
+    "product": {
+      "type": "media",
+      "media": "product"
+    },
+    "nativeFlowResponse": {
+      "type": "media",
+      "media": "native_flow_response"
+    },
+    "groupInvite": {
+      "type": "media",
+      "media": "url"
+    },
+    "historyBundle": {
+      "type": "media",
+      "media": "group_history"
+    },
+    "groupStatusImage": {
+      "type": "media",
+      "media": ""
+    },
+    "groupStatusPoll": {
+      "type": "poll",
+      "media": ""
+    },
+    "groupStatusText": {
+      "type": "text",
+      "media": ""
+    },
+    "associatedChildImage": {
+      "type": "media",
+      "media": "image"
+    },
+    "mediaPollChild": {
+      "type": "media",
+      "media": "image"
+    },
+    "statusMention": {
+      "type": "text",
+      "media": ""
+    },
+    "groupStatusMention": {
+      "type": "text",
+      "media": ""
+    },
+    "ptv": {
+      "type": "text",
+      "media": ""
+    },
+    "albumMessage": {
+      "type": "text",
+      "media": ""
+    },
+    "empty": {
+      "type": "text",
+      "media": ""
+    }
+  },
+  "maxStatusMentions": 5
+}

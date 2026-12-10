@@ -30,5 +30,7 @@ namespace BaileysCSharp.Core.Types.Sending
         public string? BackgroundColor { get; set; }
         public ulong? Font { get; set; }
         public List<string>? StatusJidList { get; set; }
+        public bool GroupStatus { get; set; }
+        public List<string>? StatusMentions { get; set; }
     }
 }

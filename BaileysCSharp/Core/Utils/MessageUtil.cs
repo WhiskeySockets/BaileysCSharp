@@ -36,6 +36,10 @@ namespace BaileysCSharp.Core.Utils
                 }
 
                 content = inner.Message;
+                if (content == null)
+                {
+                    break;
+                }
             }
             return content;
         }
@@ -49,11 +53,24 @@ namespace BaileysCSharp.Core.Utils
               content.DocumentWithCaptionMessage ??
               content.ViewOnceMessageV2 ??
               content.ViewOnceMessageV2Extension ??
-              content.EditedMessage;
+              content.EditedMessage ??
+              content.AssociatedChildMessage ??
+              content.PollCreationOptionImageMessage ??
+              content.GroupStatusMessage ??
+              content.GroupStatusMessageV2;
         }
 
         public static PropertyInfo? GetContentType(Message content)
         {
+            if (content == null)
+            {
+                return null;
+            }
+            // the image of a poll option is a wrapped child: its content type is the child's
+            if (content.PollCreationOptionImageMessage != null)
+            {
+                content = NormalizeMessageContent(content);
+            }
             if (content == null)
             {
                 return null;
@@ -133,6 +150,18 @@ namespace BaileysCSharp.Core.Utils
                 (NormalizeMessageContent(message) ?? message).SetContextInfo(contextInfo);
             }
 
+            // an already wrapped post (e.g. a stored one being regenerated) is still a post, not an addon
+            var isGroupStatusPost = options?.GroupStatus == true && (GroupStatusUtil.HasGroupStatusWrapper(message) || !GroupStatusUtil.IsGroupStatusAddon(message));
+            if (options?.GroupStatus == true)
+            {
+                if (!IsJidGroup(jid))
+                {
+                    throw new Boom("Group statuses can only be sent to a group", new BoomData(400));
+                }
+
+                message = GroupStatusUtil.WrapGroupStatusMessage(message);
+            }
+
             webmessage.Key = new MessageKey()
             {
                 FromMe = true,
@@ -142,6 +171,10 @@ namespace BaileysCSharp.Core.Utils
             webmessage.Message = message;
             webmessage.MessageTimestamp = (ulong)(DateTimeOffset.Now.ToUnixTimeSeconds());
             webmessage.Status = WebMessageInfo.Types.Status.Pending;
+            if (isGroupStatusPost)
+            {
+                webmessage.IsGroupStatus = true;
+            }
 
             return webmessage;
         }
@@ -289,9 +322,12 @@ namespace BaileysCSharp.Core.Utils
             //buttonReply
             //product
             //listReply
-            //poll
             //requestPhoneNumber
 
+            else if (message is PollMessageContent poll)
+            {
+                m = PollMessageUtil.BuildPoll(poll.Name, poll.Values, poll.SelectableCount, poll.ContentType, poll.OptionImageHashes, poll.MessageSecret, poll.ToAnnouncementGroup);
+            }
             else if (message is AnyMediaMessageContent media)
             {
                 m = await PrepareWAMessageMedia(media, options);
@@ -345,6 +381,17 @@ namespace BaileysCSharp.Core.Utils
                 };
             }
 #pragma warning restore CS0618
+
+            // Baileys: the key of the parent album message (deprecated upstream in favour of association MEDIA_ALBUM)
+            if (message is IAssociable { AlbumParentKey: { } albumParentKey })
+            {
+                m.MessageContextInfo ??= new MessageContextInfo();
+                m.MessageContextInfo.MessageAssociation = new MessageAssociation
+                {
+                    AssociationType = MessageAssociation.Types.AssociationType.MediaAlbum,
+                    ParentMessageKey = albumParentKey,
+                };
+            }
 
             // Baileys: every message that carries a reporting token gets a random 32 byte message secret
             if (ReportingUtils.ShouldIncludeReportingToken(m))

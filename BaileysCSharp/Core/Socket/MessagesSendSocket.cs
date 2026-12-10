@@ -11,6 +11,7 @@ using BaileysCSharp.Core.Types.Groups;
 using BaileysCSharp.Core.Types.Messages;
 using BaileysCSharp.Core.Types.Sending;
 using BaileysCSharp.Core.Types.Sending.Interfaces;
+using BaileysCSharp.Core.Types.Sending.NonMedia;
 using BaileysCSharp.Core.Utils;
 using BaileysCSharp.Core.Utils.Extensions;
 using BaileysCSharp.Core.WABinary;
@@ -417,6 +418,14 @@ namespace BaileysCSharp.Core.Socket
             }
 
             options ??= new NewsletterSendOptions();
+
+            // checked before anything is uploaded; a child waits for the ack of its parent
+            var association = content is NewsletterMediaMessage associable ? MessageAssociationUtil.ResolveNewsletter(associable, jid) : null;
+            if (association != null && MessageAssociationUtil.WaitsForParentAck(association))
+            {
+                await WaitForParentAck(association, jid).ConfigureAwait(false);
+            }
+
             var mutation = NewsletterMutation.None;
             var relayId = options.MessageId ?? GenerateMessageID();
             Message payload;
@@ -478,6 +487,12 @@ namespace BaileysCSharp.Core.Socket
                 }
             };
 
+            if (association != null)
+            {
+                MessageAssociationUtil.Associate(fullMsg, association.Type, association.ParentKey, false, jid);
+                relayMessage = fullMsg.Message;
+            }
+
             await RelayMessage(jid, relayMessage, new MessageRelayOptions()
             {
                 MessageID = relayId,
@@ -537,8 +552,7 @@ namespace BaileysCSharp.Core.Socket
             var entry = NewsletterMediaHandles.Get(payload) ?? NewsletterMediaHandles.Get(originalPayload);
             var handle = entry != null && payload != null && NewsletterMediaHandles.IsSameUpload(entry, payload) ? entry.Handle : null;
 
-            var messageType = normalized.ReactionMessage != null || normalized.EncReactionMessage != null ? "reaction" : normalized.EventMessage != null ? "event" : "text";
-            var stanza = NewsletterMessageUtil.BuildStanza(jid, options.MessageID, patched, mutation, options.NewsletterSubscriberOnly, mediaType, handle, options.AdditionalAttributes, messageType);
+            var stanza = NewsletterMessageUtil.BuildStanza(jid, options.MessageID, patched, mutation, options.NewsletterSubscriberOnly, mediaType, handle, options.AdditionalAttributes, MessageStanzaUtil.GetMessageType(patched));
 
             Logger.Debug(new { msgId = options.MessageID }, $"sending newsletter message to {jid}");
             var trackParentAck = mutation == NewsletterMutation.None && !(options.AdditionalAttributes?.ContainsKey("edit") ?? false);
@@ -560,6 +574,14 @@ namespace BaileysCSharp.Core.Socket
         private async Task WaitForAck(PendingMessageAck entry, bool newsletter)
         {
             var timeout = SocketConfig.DefaultQueryTimeoutMs;
+            if (timeout <= 0)
+            {
+                // nothing bounds the wait: the retention must not end it either
+                entry.CancelExpiry?.Invoke();
+            }
+
+            // retention does not end the entry while someone is waiting for its ack (a child waits on its parent)
+            entry.AddWaiter();
             PendingAckResult result;
             try
             {
@@ -570,6 +592,10 @@ namespace BaileysCSharp.Core.Socket
             catch (TimeoutException)
             {
                 throw AckTimedOut(newsletter);
+            }
+            finally
+            {
+                entry.RemoveWaiter();
             }
 
             if (result.Error != null)
@@ -679,10 +705,11 @@ namespace BaileysCSharp.Core.Socket
         private void StartAckExpiry(PendingMessageAck entry, TimeSpan retention)
         {
             var cts = new CancellationTokenSource();
+            entry.CancelExpiry = () => { try { cts.Cancel(); } catch (ObjectDisposedException) { } };
             _ = entry.Result.ContinueWith(_ => { cts.Cancel(); cts.Dispose(); }, TaskScheduler.Default);
             _ = Task.Delay(retention, SocketConfig.TimeProvider, cts.Token).ContinueWith(t =>
             {
-                if (t.IsCompletedSuccessfully) entry.Finish();
+                if (t.IsCompletedSuccessfully) entry.Expire();
             }, TaskScheduler.Default);
         }
 
@@ -709,6 +736,20 @@ namespace BaileysCSharp.Core.Socket
             }
             else
             {
+                if (options?.GroupStatus == true && !IsJidGroup(jid))
+                {
+                    throw new Boom("Group statuses can only be sent to a group", new BoomData(400));
+                }
+
+                var statusMentions = ValidateStatusMentions(jid, options?.StatusMentions);
+                var association = MessageAssociationUtil.Resolve(content, jid);
+
+                // album children have always been sent without waiting for the album's acknowledgement
+                if (association != null && MessageAssociationUtil.WaitsForParentAck(association))
+                {
+                    await WaitForParentAck(association, jid).ConfigureAwait(false);
+                }
+
                 var fullMsg = await GenerateWAMessage(jid, content, new MessageGenerationOptions(options)
                 {
                     UserJid = userJid,
@@ -716,10 +757,16 @@ namespace BaileysCSharp.Core.Socket
                     Upload = WaUploadToServer,
                     GetUrlInfo = BuildGetUrlInfo()
                 });
+                // an album parent key is written by the content generation; an association is written here
+                if (association is { IsAlbumParentKey: false })
+                {
+                    MessageAssociationUtil.Associate(fullMsg, association.Type, association.ParentKey, false, jid);
+                }
 
                 var deleteModel = content as IDeleteable;
                 var editMessage = content as IEditable;
                 var additionalAttributes = new Dictionary<string, string>();
+                var additionalNodes = new List<BinaryNode>();
 
                 // required for delete
                 if (deleteModel?.Delete != null)
@@ -738,13 +785,25 @@ namespace BaileysCSharp.Core.Socket
                 {
                     additionalAttributes["edit"] = "1";
                 }
+                else if (content is PollMessageContent)
+                {
+                    additionalNodes.Add(new BinaryNode("meta") { attrs = { ["polltype"] = "creation" } });
+                }
 
 
                 // buttons, list and interactive messages need a <biz> node or receivers drop them (Baileys getBizNodeForMessage)
-                var additionalNodes = new List<BinaryNode>();
                 if (InteractiveMessageUtil.GetBizNodeForMessage(fullMsg.Message) is { } bizNode)
                 {
                     additionalNodes.Add(bizNode);
+                }
+
+                if (statusMentions.Count > 0)
+                {
+                    // WASmaxStatusPublishPostBroadcastStatusRPC: <meta><mentioned_users><to jid/>...</mentioned_users></meta>
+                    additionalNodes.Add(new BinaryNode("meta")
+                    {
+                        content = new[] { new BinaryNode("mentioned_users") { content = statusMentions.Select(target => new BinaryNode("to") { attrs = { ["jid"] = target } }).ToArray() } },
+                    });
                 }
 
                 await RelayMessage(jid, fullMsg.Message, new MessageRelayOptions()
@@ -753,6 +812,7 @@ namespace BaileysCSharp.Core.Socket
                     StatusJidList = options?.StatusJidList,
                     AdditionalAttributes = additionalAttributes,
                     AdditionalNodes = additionalNodes,
+                    GroupStatus = options?.GroupStatus == true,
                 });
 
                 fullMsg.MessageTimestamp = (ulong)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -761,9 +821,83 @@ namespace BaileysCSharp.Core.Socket
                     await UpsertMessage(fullMsg, MessageEventType.Append);
                 }
 
+                if (statusMentions.Count > 0)
+                {
+                    await SendStatusMentionNotices(fullMsg.Key, statusMentions).ConfigureAwait(false);
+                }
+
                 return fullMsg;
             }
 
+        }
+
+        /// <summary>
+        /// A child waits for the ack of its parent when that is still pending (Baileys <c>sendMessage</c>), so the server knows the parent before the
+        /// child arrives. A rejected parent (error ack) or a timeout fails the child.
+        /// </summary>
+        private async Task WaitForParentAck(ResolvedAssociation association, string jid)
+        {
+            var parentKey = association.ParentKey;
+            var parentJid = string.IsNullOrEmpty(parentKey.RemoteJid) ? jid : parentKey.RemoteJid;
+            if (PendingAcks.TryGet(PendingMessageAcks.Key(parentJid, parentKey.Id), out var pending) && !pending.Mutation)
+            {
+                await WaitForAck(pending, IsJidNewsletter(parentJid)).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// The <c>statusMentions</c> checks of Baileys <c>sendMessage</c>: only a <c>status@broadcast</c> status can mention, the targets are users
+        /// (PN or LID) or groups, at most <see cref="GroupStatusUtil.MaxStatusMentions"/>. Returns the distinct targets.
+        /// </summary>
+        private static List<string> ValidateStatusMentions(string jid, IEnumerable<string>? requested)
+        {
+            var statusMentions = (requested ?? []).Distinct(StringComparer.Ordinal).ToList();
+            if (statusMentions.Count == 0)
+            {
+                return statusMentions;
+            }
+
+            if (!IsJidStatusBroadcast(jid))
+            {
+                throw new Boom("Status mentions can only be sent with a status@broadcast status", new BoomData(400));
+            }
+
+            var invalid = statusMentions.Where(target => !IsJidGroup(target) && !IsPnUser(target) && !IsLidUser(target)).ToList();
+            if (invalid.Count > 0)
+            {
+                throw new Boom($"Status mentions must be user or group JIDs: {string.Join(", ", invalid)}", new BoomData(400));
+            }
+
+            if (statusMentions.Count > GroupStatusUtil.MaxStatusMentions)
+            {
+                throw new Boom($"A status can mention at most {GroupStatusUtil.MaxStatusMentions} users or groups", new BoomData(400));
+            }
+
+            return statusMentions;
+        }
+
+        /// <summary>
+        /// Tells each target that a status mentions them: groups get <c>groupStatusMentionMessage</c> with
+        /// <c>&lt;meta is_group_status_mention="true"&gt;</c>, users <c>statusMentionMessage</c> with <c>&lt;meta is_status_mention="true"&gt;</c>
+        /// (WASmaxMessageDeliverRegularRPC, WASmaxMessagePublishIndividualRPC). A failed notice is logged and does not undo the status.
+        /// </summary>
+        private async Task SendStatusMentionNotices(MessageKey statusKey, IReadOnlyList<string> targets)
+        {
+            var userJid = Creds.Me.ID;
+            await Task.WhenAll(targets.Select(async target =>
+            {
+                try
+                {
+                    var notice = GenerateWAMessageFromContent(target, GroupStatusUtil.GenerateStatusMentionMessage(statusKey, target), new MessageGenerationOptions(null) { UserJid = userJid });
+                    var meta = new BinaryNode("meta");
+                    foreach (var (name, value) in GroupStatusUtil.GetStatusMentionMetaAttrs(target)) meta.attrs[name] = value;
+                    await RelayMessage(target, notice.Message, new MessageRelayOptions { MessageID = notice.Key.Id, AdditionalNodes = [meta] }).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    Logger.Warn(new { ex.Message, target, statusId = statusKey.Id }, "failed to send status mention");
+                }
+            })).ConfigureAwait(false);
         }
 
         // serializes relays per group and per status broadcast, so sender-key chain order and sender-key memory updates stay in wire order
@@ -853,7 +987,12 @@ namespace BaileysCSharp.Core.Socket
             }
 
             // the attributes every <enc> of this send carries (mediatype, native_flow_name, decrypt-fail)
-            var mediaType = GetMediaType(message);
+            // the image of a poll option and an HD copy are wrapped children: their media type is the child's
+            var mediaType = MessageStanzaUtil.GetMediaType(MessageStanzaUtil.MediaTypeContent(message));
+            var associationType = message.MessageContextInfo?.MessageAssociation is { HasAssociationType: true } association ? association.AssociationType : (MessageAssociation.Types.AssociationType?)null;
+            // a post waits for no ack, but a child that names it as its parent does (an edit has its own ack)
+            var trackParentAck = !isRetryResend && !additionalAttributes.ContainsKey("edit");
+            var isGroupStatusSend = false;
             var encAttrs = MessageStanzaUtil.BuildEncAttrs(message, mediaType);
 
             // stored before the send so a fast addon reply (vote, bot answer) already finds it
@@ -878,6 +1017,11 @@ namespace BaileysCSharp.Core.Socket
             await Keys.TransactionAsync(async () =>
             {
             {
+                if (associationType == MessageAssociation.Types.AssociationType.HdImageDualUpload)
+                {
+                    binaryNodeContent.Add(MessageStanzaUtil.HdImageMetaNode());
+                }
+
                 // WA Web marks view once media on the stanza too, not only in the protobuf (WAWebSendMsgMetaNode)
                 if (MessageStanzaUtil.IsViewOnceMedia(message))
                 {
@@ -1123,7 +1267,7 @@ namespace BaileysCSharp.Core.Socket
                 tag = "message",
                 attrs = {
                         {"id", options.MessageID  },
-                        {"type" , "text" }
+                        {"type", MessageStanzaUtil.GetMessageType(message) }
                 }
             };
 
@@ -1192,11 +1336,33 @@ namespace BaileysCSharp.Core.Socket
                 binaryNodeContent.AddRange(options.AdditionalNodes);
             }
 
+            // a retry resends the stored post, so the wrapper alone also marks it (WAWebHandleRetryRequest)
+            isGroupStatusSend = isGroup && (options.GroupStatus || GroupStatusUtil.HasGroupStatusWrapper(message));
+            if (isGroupStatusSend)
+            {
+                var meta = binaryNodeContent.FirstOrDefault(node => node.tag == "meta");
+                if (meta != null)
+                {
+                    meta.attrs["is_group_status"] = "true";
+                }
+                else
+                {
+                    binaryNodeContent.Add(new BinaryNode("meta") { attrs = { ["is_group_status"] = "true" } });
+                }
+            }
+
             stanza.content = binaryNodeContent.ToArray();
 
             Logger.Debug(new { msgId = options.MessageID }, $"sending message to {participants.Count} devices");
 
-            await SendNodeAsync(stanza).ConfigureAwait(false);
+            if (trackParentAck)
+            {
+                await SendWithAckTracking(stanza, mutation: false, trackParentAck: true, awaitAck: options.AwaitServerAck).ConfigureAwait(false);
+            }
+            else
+            {
+                await SendNodeAsync(stanza).ConfigureAwait(false);
+            }
 
             // mark devices as holding the sender key only after the distribution was sent
             if (senderKeyMemoryUpdate != null)
@@ -1231,7 +1397,7 @@ namespace BaileysCSharp.Core.Socket
             // Baileys: cache the sent message so a retry receipt can be answered without getMessage (not for single-device resends)
             if (SocketConfig.EnableRecentMessageCache && !isRetryResend)
             {
-                RetryManager.AddRecentMessage(destinationJid, options.MessageID, message);
+                RetryManager.AddRecentMessage(destinationJid, options.MessageID, message, groupStatus: isGroupStatusSend);
             }
             }, meId);
 
@@ -1483,69 +1649,7 @@ namespace BaileysCSharp.Core.Socket
             return result;
         }
 
-        public string GetMediaType(Message message)
-        {
-            if (message.ImageMessage != null)
-            {
-                return "image";
-            }
-            else if (message.VideoMessage != null)
-            {
-                return message.VideoMessage.GifPlayback ? "gif" : "video";
-            }
-            else if (message.AudioMessage != null)
-            {
-                return message.AudioMessage.Ptt ? "ptt" : "audio";
-            }
-            else if (message.ContactMessage != null)
-            {
-                return "vcard";
-            }
-            else if (message.DocumentMessage != null)
-            {
-                return "document";
-            }
-            else if (message.ContactsArrayMessage != null)
-            {
-                return "contact_array";
-            }
-            else if (message.LiveLocationMessage != null)
-            {
-                return "livelocation";
-            }
-            else if (message.StickerMessage != null)
-            {
-                return "sticker";
-            }
-            else if (message.ListMessage != null)
-            {
-                return "list";
-            }
-            else if (message.ListResponseMessage != null)
-            {
-                return "list_response";
-            }
-            else if (message.ButtonsResponseMessage != null)
-            {
-                return "buttons_response";
-            }
-            else if (message.OrderMessage != null)
-            {
-                return "order";
-            }
-            else if (message.ProductMessage != null)
-            {
-                return "product";
-            }
-            else if (message.InteractiveResponseMessage != null)
-            {
-                return "native_flow_response";
-            }
-            else
-            {
-                return null; // Or handle any other cases accordingly
-            }
-        }
+        public string GetMediaType(Message message) => MessageStanzaUtil.GetMediaType(message)!;
 
     }
 }

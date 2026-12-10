@@ -974,6 +974,11 @@ namespace BaileysCSharp.Core.Socket
                 FromMe = string.IsNullOrEmpty(recipient) || ((node.getattr("type") == "retry" || node.getattr("type") == "sender") && isNodeFromMe),
                 Id = node.attrs["id"]
             };
+            // Baileys: the key names the participant that sent the receipt (a device of a group member), which a retry resend needs
+            if (!string.IsNullOrEmpty(participant))
+            {
+                key.Participant = participant;
+            }
 
             List<string> ids = new List<string>() { node.attrs["id"] };
             if (node.content is BinaryNode[] content)
@@ -1152,6 +1157,8 @@ namespace BaileysCSharp.Core.Socket
             var msgId = ids[0];
 
             var msgs = new List<Message?>();
+            // ids of messages sent as a group status: their resend carries the group status flag again (addons are not wrapped, so the flag is kept)
+            var groupStatusIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var id in ids)
             {
                 Message? msg = null;
@@ -1161,6 +1168,10 @@ namespace BaileysCSharp.Core.Socket
                     if (cached != null)
                     {
                         msg = cached.Message;
+                        if (cached.GroupStatus)
+                        {
+                            groupStatusIds.Add(id);
+                        }
                         Logger.Debug(new { jid = remoteJid, id }, "found message in retry cache");
                         RetryManager.MarkRetrySuccess(id);
                     }
@@ -1175,6 +1186,10 @@ namespace BaileysCSharp.Core.Socket
                         Logger.Debug(new { jid = remoteJid, id }, "found message via getMessage");
                         RetryManager.MarkRetrySuccess(id);
                     }
+                }
+                if (msg != null && RetryManager.IsGroupStatusMessage(remoteJid, id))
+                {
+                    groupStatusIds.Add(id);
                 }
                 msgs.Add(msg);
             }
@@ -1279,6 +1294,11 @@ namespace BaileysCSharp.Core.Socket
                     {
                         MessageID = ids[i]
                     };
+
+                    if (groupStatusIds.Contains(ids[i]))
+                    {
+                        msgRelayOpts.GroupStatus = true;
+                    }
 
                     if (sendToAll)
                     {

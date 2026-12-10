@@ -24,6 +24,38 @@ namespace BaileysCSharp.Core.Utils
 
         public bool Mutation { get; }
 
+        private int _waiters;
+
+        /// <summary>Callers currently waiting for this ack. Retention does not end the entry while one is waiting.</summary>
+        public int Waiters => Volatile.Read(ref _waiters);
+
+        /// <summary>Retention ran out while someone was waiting; the last waiter to leave ends the entry.</summary>
+        public bool Expired { get; internal set; }
+
+        /// <summary>Cancels the retention timer (Baileys <c>cancelExpiry</c>).</summary>
+        internal Action? CancelExpiry { get; set; }
+
+        internal void AddWaiter() => Interlocked.Increment(ref _waiters);
+
+        /// <summary>A waiter is done; the last one out ends an entry whose retention ran out meanwhile.</summary>
+        internal void RemoveWaiter()
+        {
+            if (Interlocked.Decrement(ref _waiters) == 0 && Expired)
+            {
+                Finish();
+            }
+        }
+
+        /// <summary>Retention ran out: ends the entry, or leaves that to the last waiter when one is still waiting for the ack.</summary>
+        internal void Expire()
+        {
+            Expired = true;
+            if (Waiters == 0)
+            {
+                Finish();
+            }
+        }
+
         public Task<PendingAckResult> Result => _result.Task;
 
         /// <summary>Completes the entry (first call wins) and removes it from the registry. A null <paramref name="ack"/> and <paramref name="error"/> means timed out.</summary>

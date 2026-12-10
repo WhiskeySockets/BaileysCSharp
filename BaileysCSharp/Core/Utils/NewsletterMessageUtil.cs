@@ -5,6 +5,7 @@ using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Types.Media;
 using BaileysCSharp.Core.Types.Sending;
 using BaileysCSharp.Core.Types.Sending.Interfaces;
+using BaileysCSharp.Core.Types.Sending.NonMedia;
 using BaileysCSharp.Core.WABinary;
 using Google.Protobuf;
 using Proto;
@@ -222,32 +223,19 @@ namespace BaileysCSharp.Core.Utils
                 throw new Boom("A poll needs a name and options", new BoomData(400));
             }
 
-            var creation = new Message.Types.PollCreationMessage
-            {
-                Name = poll.Name,
-                SelectableOptionsCount = poll.SelectableCount,
-                PollContentType = poll.ContentType == NewsletterPollContentType.Image ? Message.Types.PollContentType.Image : Message.Types.PollContentType.Text,
-            };
-            foreach (var value in poll.Values)
-            {
-                creation.Options.Add(new Message.Types.PollCreationMessage.Types.Option { OptionName = value });
-            }
-
-            var m = new Message
-            {
-                MessageContextInfo = new MessageContextInfo { MessageSecret = ByteString.CopyFrom(RandomNumberGenerator.GetBytes(32)) },
-            };
-            // WA Web uses v3 for single-select and image polls
-            if (poll.SelectableCount == 1 || poll.ContentType == NewsletterPollContentType.Image)
-            {
-                m.PollCreationMessageV3 = creation;
-            }
-            else
-            {
-                m.PollCreationMessage = creation;
-            }
-            return m;
+            // the content type is always sent for a channel poll (WA Web); the option hashes of an image poll are checked like any other poll
+            return PollMessageUtil.BuildPoll(poll.Name, poll.Values, (int)poll.SelectableCount,
+                poll.ContentType == NewsletterPollContentType.Image ? PollMessageContentType.Image : PollMessageContentType.Text,
+                poll.OptionImageHashes, null, false);
         }
+
+        private static readonly Dictionary<MessageAssociation.Types.AssociationType, string> WireAssociationTypes = new()
+        {
+            [MessageAssociation.Types.AssociationType.MediaPoll] = "media_poll",
+            [MessageAssociation.Types.AssociationType.HdImageDualUpload] = "hd_image_dual_upload",
+            [MessageAssociation.Types.AssociationType.HdVideoDualUpload] = "hd_video_dual_upload",
+            [MessageAssociation.Types.AssociationType.HevcVideoDualUpload] = "hevc_video_dual_upload",
+        };
 
         private static Message.Types.PollCreationMessage? PollCreation(Message m)
             => m.PollCreationMessage ?? m.PollCreationMessageV2 ?? m.PollCreationMessageV3 ?? m.PollCreationMessageV5;
@@ -285,6 +273,13 @@ namespace BaileysCSharp.Core.Utils
             else if (!isMutation && isPollResult)
             {
                 meta["polltype"] = "result_snapshot";
+            }
+
+            // the channel delivery schema defines the HD values; WA Web currently publishes this attribute for media polls
+            if (!isMutation && isMedia && patched.MessageContextInfo?.MessageAssociation is { HasAssociationType: true } association
+                && WireAssociationTypes.TryGetValue(association.AssociationType, out var wireAssociation))
+            {
+                meta["message_association_type"] = wireAssociation;
             }
 
             if (subscriberOnly && (type == "text" || isMedia || pollCreation != null || isPollResult))

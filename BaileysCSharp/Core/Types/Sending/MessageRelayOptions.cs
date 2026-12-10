@@ -18,6 +18,7 @@ namespace BaileysCSharp.Core.Types.Sending
         public NewsletterMutation NewsletterMutation { get; set; }
         public Proto.WebMessageInfo? NewsletterMessage { get; set; }
         public bool AwaitServerAck { get; set; }
+        public bool GroupStatus { get; set; }
         public string MessageID { get; set; }
     }
 }

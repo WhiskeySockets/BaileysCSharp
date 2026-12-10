@@ -29,7 +29,7 @@ namespace BaileysCSharp.Core.Types.Sending
     }
 
     /// <summary>Media for a channel. Channel media is not encrypted: the stream is uploaded as it is and the upload returns a handle the publish stanza carries.</summary>
-    public class NewsletterMediaMessage : INewsletterMessageContent
+    public class NewsletterMediaMessage : INewsletterMessageContent, Interfaces.IAssociable
     {
         public NewsletterMediaKind Kind { get; set; }
         /// <summary>The file. A seekable stream is read twice (hash, upload) from its start; any other stream is first copied to a temporary file.</summary>
@@ -42,6 +42,12 @@ namespace BaileysCSharp.Core.Types.Sending
         public uint? Height { get; set; }
         public byte[]? JpegThumbnail { get; set; }
         public ContextInfo? ContextInfo { get; set; }
+
+        /// <summary>Baileys <c>association</c>: links the media to a previously sent post (the poll of an image poll option, the original of an HD copy, an album parent). Sent with <c>&lt;meta message_association_type&gt;</c>.</summary>
+        public MessageAssociationOptions? Association { get; set; }
+
+        /// <summary>Key of the parent album message (deprecated upstream: use <see cref="Association"/> with <c>MEDIA_ALBUM</c>); setting both throws.</summary>
+        public MessageKey? AlbumParentKey { get; set; }
     }
 
     public enum NewsletterPollContentType
@@ -56,6 +62,9 @@ namespace BaileysCSharp.Core.Types.Sending
         public List<string> Values { get; set; } = new();
         public uint SelectableCount { get; set; } = 1;
         public NewsletterPollContentType ContentType { get; set; }
+
+        /// <summary>Required for an image poll: the SHA-256 digest (32 bytes) of each option image, in the order of <see cref="Values"/>. Send each option image with a <c>MEDIA_POLL</c> association to the poll.</summary>
+        public List<byte[]>? OptionImageHashes { get; set; }
     }
 
     /// <summary>Edits a text post of a channel. <see cref="Key"/> is the key of the post (its <c>Id</c>, the channel jid as <c>RemoteJid</c>).</summary>
