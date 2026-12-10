@@ -40,6 +40,8 @@ namespace BaileysCSharp.Core.Types.Groups
         public bool Announce { get; set; }
         /** is set when the group also allows members to add participants */
         public bool MemberAddMode { get; set; }
+        /// <summary>Baileys <c>memberShareGroupHistoryMode</c> (<c>        public bool MemberAddMode { get; set; }lt;member_share_group_history_mode        public bool MemberAddMode { get; set; }gt;</c>): who may send the recent message history to new members, null when the server did not say.</summary>
+        public string? MemberShareGroupHistoryMode { get; set; }
         /** Request approval to join the group */
         public bool JoinApprovalMode { get; set; }
         /** is this a community */

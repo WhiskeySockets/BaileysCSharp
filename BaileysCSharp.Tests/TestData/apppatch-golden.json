@@ -1,0 +1,201 @@
+{
+  "generator": "upstream Baileys packages/baileys/src chat-utils.ts encodeSyncdPatch + baileys-core 0.6.1 wasm + protococktail 3.1058029178.0",
+  "fixed": {
+    "keyData": "AwoRGB8mLTQ7QklQV15lbHN6gYiPlp2kq7K5wMfO1dw=",
+    "keyId": "AAAAABI0",
+    "iv": "oKGio6SlpqeoqaqrrK2urw==",
+    "timestampMs": 1700000000000,
+    "iqId": "fixed-id-1",
+    "lastMessages": [
+      {
+        "key": {
+          "remoteJid": "120363000000000001@g.us",
+          "id": "3EB0AABBCCDD",
+          "fromMe": true
+        },
+        "messageTimestamp": 1699999990
+      }
+    ]
+  },
+  "scenarios": [
+    {
+      "name": "toggle_on",
+      "note": "toggle on regular_low api 1 from empty state",
+      "jid": "120363000000000001@g.us",
+      "collection": "regular_low",
+      "apiVersion": 1,
+      "index": [
+        "group_history_toggle",
+        "120363000000000001@g.us"
+      ],
+      "stateIn": {
+        "version": 0,
+        "hash": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "indexValueMap": {}
+      },
+      "syncActionValue": "CIDQlf+8MYoGAggB",
+      "syncActionData": "CjJbImdyb3VwX2hpc3RvcnlfdG9nZ2xlIiwiMTIwMzYzMDAwMDAwMDAwMDAxQGcudXMiXRIMCIDQlf+8MYoGAggBGgAgAQ==",
+      "patch": "ErkBCAAStAEKIgognLCe6QPFVY3lG/YVDQD8SYToO/1xEI+PS4RuCWXb5mASgwEKgAGgoaKjpKWmp6ipqqusra6v9Ht30ierrzacpLoPVpgKPt9wxnEYN4M3B2qORPkO4AhKGIcf4ZBDQKz/uzDwHY005WHjwCnU4ns+RUz4hW3X+bQviTUWkLw4OmbZaaSTF2/KRg0ibCtKenO0bCaoJH68auuxzHY3S91tfYMxtuRd0RoICgYAAAAAEjQiICfsQDmDDkAx/ZpvwUewd37U2Am2E4rwePJgHV/LAIq5KiCMj5LASz832bn10ey05avZlJVPahUwKyAryy1NnvH5lDIICgYAAAAAEjQ=",
+      "patchMac": "jI+SwEs/N9m59dHstOWr2ZSVT2oVMCsgK8stTZ7x+ZQ=",
+      "snapshotMac": "J+xAOYMOQDH9mm/BR7B3ftTYCbYTivB48mAdX8sAirk=",
+      "stateOut": {
+        "version": 1,
+        "hash": "D7adqRvPh2u3KOfCGCI9tJNzSXQIbLY973rERB4DFbI2T5S+lQEqyq9qxK9cpz93qkxQxiJwnXmZrUeWBsnWKhk86/ssgqz7gZNKZ6blEZQSxeJ+q7PgZ44XfoGyvMpIyw3QakyzrPVicVotQHwbYRQbABkND9LFDWBpdBgn4zE=",
+        "indexValueMap": {
+          "nLCe6QPFVY3lG/YVDQD8SYToO/1xEI+PS4RuCWXb5mA=": "ykYNImwrSnpztGwmqCR+vGrrscx2N0vdbX2DMbbkXdE="
+        }
+      },
+      "iq": "APgKGRH6AAMW7JwEWgj8CmZpeGVkLWlkLTH4AfgC7OP4AfgI7FuJ7ShULe0e7A/4AfgC7Pb9AAEKErkBCAAStAEKIgognLCe6QPFVY3lG/YVDQD8SYToO/1xEI+PS4RuCWXb5mASgwEKgAGgoaKjpKWmp6ipqqusra6v9Ht30ierrzacpLoPVpgKPt9wxnEYN4M3B2qORPkO4AhKGIcf4ZBDQKz/uzDwHY005WHjwCnU4ns+RUz4hW3X+bQviTUWkLw4OmbZaaSTF2/KRg0ibCtKenO0bCaoJH68auuxzHY3S91tfYMxtuRd0RoICgYAAAAAEjQiICfsQDmDDkAx/ZpvwUewd37U2Am2E4rwePJgHV/LAIq5KiCMj5LASz832bn10ey05avZlJVPahUwKyAryy1NnvH5lDIICgYAAAAAEjQ="
+    },
+    {
+      "name": "archive_empty",
+      "note": "archive regular_low from empty state",
+      "jid": "120363000000000001@g.us",
+      "collection": "regular_low",
+      "apiVersion": 3,
+      "index": [
+        "archive",
+        "120363000000000001@g.us"
+      ],
+      "stateIn": {
+        "version": 0,
+        "hash": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "indexValueMap": {}
+      },
+      "syncActionValue": "CIDQlf+8MYoBNwgBEjMI9uHPqgYaKwopChcxMjAzNjMwMDAwMDAwMDAwMDFAZy51cxABGgwzRUIwQUFCQkNDREQ=",
+      "syncActionData": "CiVbImFyY2hpdmUiLCIxMjAzNjMwMDAwMDAwMDAwMDFAZy51cyJdEkEIgNCV/7wxigE3CAESMwj24c+qBhorCikKFzEyMDM2MzAwMDAwMDAwMDAwMUBnLnVzEAEaDDNFQjBBQUJCQ0NERBoAIAM=",
+      "patch": "EtkBCAAS1AEKIgog2ZmyrK/pDUV3fXjDSfKAGQtsmrlYzXFeg9yQdZJPYycSowEKoAGgoaKjpKWmp6ipqqusra6vUMYHf2py6soYFstTH4MejqEQUxTPbCrwVZbAfmZPRUF/VQ7XRIRNq2GgRNZgsYbykXwtJ1ZP1i9wvmWuhRPUUi6sXQncnqlimYxnyC2TidsMSl48rLXrirKZaQqmJlXZp7L9MfJySSi5Yh5Q+NqR4rqnMzuqr8Njn8P+mR4HieGl9Ep6E+GMBnPBYqwHqesHGggKBgAAAAASNCIgzkkbsPgElusmzpiNmaqDxMsrK8JnV5sRp2aR4aoyQRoqIDthMI+KVSXJ4oANJOQyD+ZztikW9VKMEX+k/83nAabYMggKBgAAAAASNA==",
+      "patchMac": "O2Ewj4pVJcnigA0k5DIP5nO2KRb1UowRf6T/zecBptg=",
+      "snapshotMac": "zkkbsPgElusmzpiNmaqDxMsrK8JnV5sRp2aR4aoyQRo=",
+      "stateOut": {
+        "version": 1,
+        "hash": "Olj9mwvwXVwm+ol0h9uBbjvvqOt0bghc61G6E8Xfz3HOGUZaXueTUn1iJ5c70bonaL3fL+oPLhQZdTYPQKpOR5n2cV2gZ2ozAQ9jNfiO7Rcqg7Y5Unx+gnIHGpPiMmd+suHRTnES54sEF6tnFkLTnXwO1E/VrsTk1volbnvYCrM=",
+        "indexValueMap": {
+          "2ZmyrK/pDUV3fXjDSfKAGQtsmrlYzXFeg9yQdZJPYyc=": "uqczO6qvw2Ofw/6ZHgeJ4aX0SnoT4YwGc8FirAep6wc="
+        }
+      },
+      "iq": "APgKGRH6AAMW7JwEWgj8CmZpeGVkLWlkLTH4AfgC7OP4AfgI7FuJ7ShULe0e7A/4AfgC7Pb9AAEqEtkBCAAS1AEKIgog2ZmyrK/pDUV3fXjDSfKAGQtsmrlYzXFeg9yQdZJPYycSowEKoAGgoaKjpKWmp6ipqqusra6vUMYHf2py6soYFstTH4MejqEQUxTPbCrwVZbAfmZPRUF/VQ7XRIRNq2GgRNZgsYbykXwtJ1ZP1i9wvmWuhRPUUi6sXQncnqlimYxnyC2TidsMSl48rLXrirKZaQqmJlXZp7L9MfJySSi5Yh5Q+NqR4rqnMzuqr8Njn8P+mR4HieGl9Ep6E+GMBnPBYqwHqesHGggKBgAAAAASNCIgzkkbsPgElusmzpiNmaqDxMsrK8JnV5sRp2aR4aoyQRoqIDthMI+KVSXJ4oANJOQyD+ZztikW9VKMEX+k/83nAabYMggKBgAAAAASNA=="
+    },
+    {
+      "name": "archive_after_toggle",
+      "note": "second patch on state after toggle_on (version 2)",
+      "jid": "120363000000000001@g.us",
+      "collection": "regular_low",
+      "apiVersion": 3,
+      "index": [
+        "archive",
+        "120363000000000001@g.us"
+      ],
+      "stateIn": {
+        "version": 1,
+        "hash": "D7adqRvPh2u3KOfCGCI9tJNzSXQIbLY973rERB4DFbI2T5S+lQEqyq9qxK9cpz93qkxQxiJwnXmZrUeWBsnWKhk86/ssgqz7gZNKZ6blEZQSxeJ+q7PgZ44XfoGyvMpIyw3QakyzrPVicVotQHwbYRQbABkND9LFDWBpdBgn4zE=",
+        "indexValueMap": {
+          "nLCe6QPFVY3lG/YVDQD8SYToO/1xEI+PS4RuCWXb5mA=": "ykYNImwrSnpztGwmqCR+vGrrscx2N0vdbX2DMbbkXdE="
+        }
+      },
+      "syncActionValue": "CIDQlf+8MYoBNwgBEjMI9uHPqgYaKwopChcxMjAzNjMwMDAwMDAwMDAwMDFAZy51cxABGgwzRUIwQUFCQkNDREQ=",
+      "syncActionData": "CiVbImFyY2hpdmUiLCIxMjAzNjMwMDAwMDAwMDAwMDFAZy51cyJdEkEIgNCV/7wxigE3CAESMwj24c+qBhorCikKFzEyMDM2MzAwMDAwMDAwMDAwMUBnLnVzEAEaDDNFQjBBQUJCQ0NERBoAIAM=",
+      "patch": "EtkBCAAS1AEKIgog2ZmyrK/pDUV3fXjDSfKAGQtsmrlYzXFeg9yQdZJPYycSowEKoAGgoaKjpKWmp6ipqqusra6vUMYHf2py6soYFstTH4MejqEQUxTPbCrwVZbAfmZPRUF/VQ7XRIRNq2GgRNZgsYbykXwtJ1ZP1i9wvmWuhRPUUi6sXQncnqlimYxnyC2TidsMSl48rLXrirKZaQqmJlXZp7L9MfJySSi5Yh5Q+NqR4rqnMzuqr8Njn8P+mR4HieGl9Ep6E+GMBnPBYqwHqesHGggKBgAAAAASNCIgOE0a7jvtwXVbRcxzpFbjplqjZTyUaM3tXquO9VIkK18qIJ4sdmM+SvMT7jQRNRxO588/zomLtwUSAJYdLlA3o+uAMggKBgAAAAASNA==",
+      "patchMac": "nix2Yz5K8xPuNBE1HE7nzz/OiYu3BRIAlh0uUDej64A=",
+      "snapshotMac": "OE0a7jvtwXVbRcxzpFbjplqjZTyUaM3tXquO9VIkK18=",
+      "stateOut": {
+        "version": 2,
+        "hash": "SQ6aRSa/5MfdInA3n/2+Is5i8V982r6Z2sx+WOPi5CMEadoY8+i9HCzN60aXePmeEgov9gyAy42yIn2lRnMkcrIyXFnM6RYvgqKtnJ50/qs8SJi4/S9e6gAfmBSU7zHHfe+hub3Fk4FmiAWVVr7u/pAp1GjivZaq41qO4pP/7eQ=",
+        "indexValueMap": {
+          "nLCe6QPFVY3lG/YVDQD8SYToO/1xEI+PS4RuCWXb5mA=": "ykYNImwrSnpztGwmqCR+vGrrscx2N0vdbX2DMbbkXdE=",
+          "2ZmyrK/pDUV3fXjDSfKAGQtsmrlYzXFeg9yQdZJPYyc=": "uqczO6qvw2Ofw/6ZHgeJ4aX0SnoT4YwGc8FirAep6wc="
+        }
+      },
+      "iq": "APgKGRH6AAMW7JwEWgj8CmZpeGVkLWlkLTH4AfgC7OP4AfgI7FuJ7ShUVe0e7A/4AfgC7Pb9AAEqEtkBCAAS1AEKIgog2ZmyrK/pDUV3fXjDSfKAGQtsmrlYzXFeg9yQdZJPYycSowEKoAGgoaKjpKWmp6ipqqusra6vUMYHf2py6soYFstTH4MejqEQUxTPbCrwVZbAfmZPRUF/VQ7XRIRNq2GgRNZgsYbykXwtJ1ZP1i9wvmWuhRPUUi6sXQncnqlimYxnyC2TidsMSl48rLXrirKZaQqmJlXZp7L9MfJySSi5Yh5Q+NqR4rqnMzuqr8Njn8P+mR4HieGl9Ep6E+GMBnPBYqwHqesHGggKBgAAAAASNCIgOE0a7jvtwXVbRcxzpFbjplqjZTyUaM3tXquO9VIkK18qIJ4sdmM+SvMT7jQRNRxO588/zomLtwUSAJYdLlA3o+uAMggKBgAAAAASNA=="
+    },
+    {
+      "name": "toggle_off_after_toggle",
+      "note": "same index replaced: previous value mac subtracted",
+      "jid": "120363000000000001@g.us",
+      "collection": "regular_low",
+      "apiVersion": 1,
+      "index": [
+        "group_history_toggle",
+        "120363000000000001@g.us"
+      ],
+      "stateIn": {
+        "version": 1,
+        "hash": "D7adqRvPh2u3KOfCGCI9tJNzSXQIbLY973rERB4DFbI2T5S+lQEqyq9qxK9cpz93qkxQxiJwnXmZrUeWBsnWKhk86/ssgqz7gZNKZ6blEZQSxeJ+q7PgZ44XfoGyvMpIyw3QakyzrPVicVotQHwbYRQbABkND9LFDWBpdBgn4zE=",
+        "indexValueMap": {
+          "nLCe6QPFVY3lG/YVDQD8SYToO/1xEI+PS4RuCWXb5mA=": "ykYNImwrSnpztGwmqCR+vGrrscx2N0vdbX2DMbbkXdE="
+        }
+      },
+      "syncActionValue": "CIDQlf+8MYoGAggC",
+      "syncActionData": "CjJbImdyb3VwX2hpc3RvcnlfdG9nZ2xlIiwiMTIwMzYzMDAwMDAwMDAwMDAxQGcudXMiXRIMCIDQlf+8MYoGAggCGgAgAQ==",
+      "patch": "ErkBCAAStAEKIgognLCe6QPFVY3lG/YVDQD8SYToO/1xEI+PS4RuCWXb5mASgwEKgAGgoaKjpKWmp6ipqqusra6v9Ht30ierrzacpLoPVpgKPt9wxnEYN4M3B2qORPkO4AhKGIcf4ZBDQKz/uzDwHY005WHjwCnU4ns+RUz4hW3X+f6lxBsL78YVJSc6ZNzg4UnlP/jLusIfnQ+F5E10D0+HXelVGsQsi1iEx4yp4FNsahoICgYAAAAAEjQiIM/oiqRC/34cQgb6d0I1fqfX/+i04QpjLooN+EX2xAObKiB5rBNuWJS5TPfJTXeAYbcjw11azA+ey7cLF/zem1CdEjIICgYAAAAAEjQ=",
+      "patchMac": "eawTbliUuUz3yU13gGG3I8NdWswPnsu3Cxf83ptQnRI=",
+      "snapshotMac": "z+iKpEL/fhxCBvp3QjV+p9f/6LThCmMuig34RfbEA5s=",
+      "stateOut": {
+        "version": 2,
+        "hash": "2WxvLhC8mf6tjTWSthLMjLy9pDMAjxqwdbHctcbMvoTVoBYkmUR/cg90zFU6uyjK4BNOHttwGp5q/yf3rt4axwN5EwH0KO+e+MRc1xZSTuTOe2uil5emPP6hQdiDWoiHgBqkxKPct2QeCgM1jPOzd9LhvWjtJipqDczE7vEI/ns=",
+        "indexValueMap": {
+          "nLCe6QPFVY3lG/YVDQD8SYToO/1xEI+PS4RuCWXb5mA=": "5T/4y7rCH50PheRNdA9Ph13pVRrELItYhMeMqeBTbGo="
+        }
+      },
+      "iq": "APgKGRH6AAMW7JwEWgj8CmZpeGVkLWlkLTH4AfgC7OP4AfgI7FuJ7ShUVe0e7A/4AfgC7Pb9AAEKErkBCAAStAEKIgognLCe6QPFVY3lG/YVDQD8SYToO/1xEI+PS4RuCWXb5mASgwEKgAGgoaKjpKWmp6ipqqusra6v9Ht30ierrzacpLoPVpgKPt9wxnEYN4M3B2qORPkO4AhKGIcf4ZBDQKz/uzDwHY005WHjwCnU4ns+RUz4hW3X+f6lxBsL78YVJSc6ZNzg4UnlP/jLusIfnQ+F5E10D0+HXelVGsQsi1iEx4yp4FNsahoICgYAAAAAEjQiIM/oiqRC/34cQgb6d0I1fqfX/+i04QpjLooN+EX2xAObKiB5rBNuWJS5TPfJTXeAYbcjw11azA+ey7cLF/zem1CdEjIICgYAAAAAEjQ="
+    },
+    {
+      "name": "mute_high",
+      "note": "regular_high mute from nonzero hash, version 41",
+      "jid": "27821234567@s.whatsapp.net",
+      "collection": "regular_high",
+      "apiVersion": 2,
+      "index": [
+        "mute",
+        "27821234567@s.whatsapp.net"
+      ],
+      "stateIn": {
+        "version": 41,
+        "hash": "BRIfLDlGU2BteoeUoa67yNXi7/wJFiMwPUpXZHF+i5ilsr/M2ebzAA0aJzRBTltodYKPnKm2w9Dd6vcEER4rOEVSX2x5hpOgrbrH1OHu+wgVIi88SVZjcH2Kl6SxvsvY5fL/DBkmM0BNWmd0gY6bqLXCz9zp9gMQHSo3RFFea3g=",
+        "indexValueMap": {}
+      },
+      "syncActionValue": "CIDQlf+8MSIJCAEQgK3xgL0x",
+      "syncActionData": "CiVbIm11dGUiLCIyNzgyMTIzNDU2N0BzLndoYXRzYXBwLm5ldCJdEhIIgNCV/7wxIgkIARCArfGAvTEaACAC",
+      "patch": "EqcBCAASogEKIgogx2f8t1aMvlwzzaqc7EujqChNgk5WjCcYplSvhLTzueUScgpwoKGio6SlpqeoqaqrrK2ur+0umFkoezKK+798xelXRD+vrhuiabunfBe/KheGmBHDwubkhvelyv+2QZkk8vY+tMY0fWala+2RnPwV/2KWzarxh0RSV+74mrrbZ7ZisUZbfWynSgmN/dFun8owoFkawRoICgYAAAAAEjQiIJ5uFF67UqZ34Vfxqo/rpeo1PEp6A6Y67nDrUteT3XE2KiD/MaVs4QGiUiVUTiPT931+lNOq5TVVivm0p4ycQjD6aDIICgYAAAAAEjQ=",
+      "patchMac": "/zGlbOEBolIlVE4j0/d9fpTTquU1VYr5tKeMnEIw+mg=",
+      "snapshotMac": "nm4UXrtSpnfhV/Gqj+ul6jU8SnoDpjrucOtS15PdcTY=",
+      "stateOut": {
+        "version": 42,
+        "hash": "Dx5t+JoKRWl+Y3qaACuJVAGduH2yLvufTv63hIQptzAmsG88J3XEEXGy6U+G2Qxfe32wc6ayTJQ4X4sM9l8eecKqapQoJoSKNZZX71wAdlhMfpNdh+IRu4ZeMIFX/GegztcGssMVCtQcwAyuGpJ0Fshs1HA01i8h513e9dgymG4=",
+        "indexValueMap": {
+          "x2f8t1aMvlwzzaqc7EujqChNgk5WjCcYplSvhLTzueU=": "8YdEUlfu+Jq622e2YrFGW31sp0oJjf3Rbp/KMKBZGsE="
+        }
+      },
+      "iq": "APgKGRH6AAMW7JwEWgj8CmZpeGVkLWlkLTH4AfgC7OP4AfgI7FuJ7O1U7q7tHuwP+AH4Auz2/PgSpwEIABKiAQoiCiDHZ/y3Voy+XDPNqpzsS6OoKE2CTlaMJximVK+EtPO55RJyCnCgoaKjpKWmp6ipqqusra6v7S6YWSh7Mor7v3zF6VdEP6+uG6Jpu6d8F78qF4aYEcPC5uSG96XK/7ZBmSTy9j60xjR9ZqVr7ZGc/BX/YpbNqvGHRFJX7viauttntmKxRlt9bKdKCY390W6fyjCgWRrBGggKBgAAAAASNCIgnm4UXrtSpnfhV/Gqj+ul6jU8SnoDpjrucOtS15PdcTYqIP8xpWzhAaJSJVROI9P3fX6U06rlNVWK+bSnjJxCMPpoMggKBgAAAAASNA=="
+    },
+    {
+      "name": "unmute_high",
+      "note": "unmute: muteEndTimestamp must be absent",
+      "jid": "27821234567@s.whatsapp.net",
+      "collection": "regular_high",
+      "apiVersion": 2,
+      "index": [
+        "mute",
+        "27821234567@s.whatsapp.net"
+      ],
+      "stateIn": {
+        "version": 0,
+        "hash": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "indexValueMap": {}
+      },
+      "syncActionValue": "CIDQlf+8MSICCAA=",
+      "syncActionData": "CiVbIm11dGUiLCIyNzgyMTIzNDU2N0BzLndoYXRzYXBwLm5ldCJdEgsIgNCV/7wxIgIIABoAIAI=",
+      "patch": "EqcBCAASogEKIgogx2f8t1aMvlwzzaqc7EujqChNgk5WjCcYplSvhLTzueUScgpwoKGio6SlpqeoqaqrrK2ur+0umFkoezKK+798xelXRD+vrhuiabunfBe/KheGmBHDcOzchlP4LvQrK9Gv9v77qb1ILMjX8VQ+7T9s3kn4pV3lg03u3c5IVE/Mgbfz0+uwuW4HE0iZDhEvTt/BSiZXUhoICgYAAAAAEjQiIJtXcrQkbV7hbEsXEuFl/ly/JXvyH0Sa+7IusXFw9MMsKiD/Zj4ahf5JrSjucBfjCC0J848gAJDn/znN7TefCrqkYjIICgYAAAAAEjQ=",
+      "patchMac": "/2Y+GoX+Sa0o7nAX4wgtCfOPIACQ5/85ze03nwq6pGI=",
+      "snapshotMac": "m1dytCRtXuFsSxcS4WX+XL8le/IfRJr7si6xcXD0wyw=",
+      "stateOut": {
+        "version": 1,
+        "hash": "9IcN6ZKgHX0XF67+vxnkFX5hgw9Rgh/WKAovyhBSipvO2d6ephfBVUPJiswQXfB3IAF/vARH7H4CRr0bDYBVJdRXrzrfzlmRf/RQCHjkBzjoUzi15e8lurEuymLbT7lZdfH36vlzyxa3nYYZtFd8Mbu2ecmzqQTVXZmJiGidqwc=",
+        "indexValueMap": {
+          "x2f8t1aMvlwzzaqc7EujqChNgk5WjCcYplSvhLTzueU=": "5YNN7t3OSFRPzIG389PrsLluBxNImQ4RL07fwUomV1I="
+        }
+      },
+      "iq": "APgKGRH6AAMW7JwEWgj8CmZpeGVkLWlkLTH4AfgC7OP4AfgI7FuJ7O1ULe0e7A/4AfgC7Pb8+BKnAQgAEqIBCiIKIMdn/LdWjL5cM82qnOxLo6goTYJOVownGKZUr4S087nlEnIKcKChoqOkpaanqKmqq6ytrq/tLphZKHsyivu/fMXpV0Q/r64bomm7p3wXvyoXhpgRw3Ds3IZT+C70KyvRr/b++6m9SCzI1/FUPu0/bN5J+KVd5YNN7t3OSFRPzIG389PrsLluBxNImQ4RL07fwUomV1IaCAoGAAAAABI0IiCbV3K0JG1e4WxLFxLhZf5cvyV78h9EmvuyLrFxcPTDLCog/2Y+GoX+Sa0o7nAX4wgtCfOPIACQ5/85ze03nwq6pGIyCAoGAAAAABI0"
+    }
+  ]
+}

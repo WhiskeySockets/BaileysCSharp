@@ -117,6 +117,15 @@ namespace BaileysCSharp.Core.Types
         /// <summary>Ask the phone for the full history on pairing (Baileys <c>syncFullHistory</c>, default true).</summary>
         public bool SyncFullHistory { get; set; } = true;
 
+        /// <summary>Baileys <c>pushName</c>: the initial push name carried in the registration and login <c>ClientPayload</c> (null: not sent).</summary>
+        public string? PushName { get; set; }
+
+        /// <summary>
+        /// Baileys <c>autoImportGroupHistory</c>: download group message history bundles sent to this account (when it joins a group) and emit their
+        /// messages with <c>messaging-history.set</c>. Off by default; <c>ImportGroupHistoryBundle</c> does the same on demand.
+        /// </summary>
+        public bool AutoImportGroupHistory { get; set; }
+
         /// <summary>
         /// Injected cache of the device lists of users (Baileys <c>userDevicesCache</c>). When null the socket creates (and disposes) its own,
         /// 5 minute TTL one; an injected one belongs to the application and is not disposed by the socket.

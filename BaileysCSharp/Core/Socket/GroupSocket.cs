@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics.CodeAnalysis;
 using BaileysCSharp.Core.Events;
+using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Types;
 using BaileysCSharp.Core.Types.Chats;
 using BaileysCSharp.Core.Types.Groups;
@@ -106,27 +107,64 @@ namespace BaileysCSharp.Core.Socket
         }
 
         //groupCreate
-        public async Task<GroupMetadataModel> GroupCreate(string subject, string[] participants)
+        public async Task<GroupMetadataModel> GroupCreate(string subject, string[] participants, GroupCreateOptions? options = null)
         {
             var key = GenerateMessageID();
-            var result = await GroupQuery("@g.us", "set", [new BinaryNode()
+            var result = await GroupQuery("@g.us", "set", [BuildGroupCreateNode(subject, key, participants, options)]);
+
+            var metaData = ExtractGroupMetaData(result);
+            return metaData;
+        }
+
+        /// <summary>Baileys <c>groupCreate</c> child: the participants and, when asked for, <c>&lt;member_share_group_history_mode&gt;</c>.</summary>
+        internal static BinaryNode BuildGroupCreateNode(string subject, string key, IEnumerable<string> participants, GroupCreateOptions? options = null)
+        {
+            var content = participants.Select(x => new BinaryNode()
+            {
+                tag = "participant",
+                attrs = { { "jid", x } }
+            }).ToList();
+            if (options?.MemberShareGroupHistoryMode is { } mode)
+            {
+                content.Add(new BinaryNode() { tag = "member_share_group_history_mode", content = ShareHistoryModeWire(mode) });
+            }
+
+            return new BinaryNode()
             {
                 tag = "create",
                 attrs = {
                     {"subject",subject },
                     {"key",key }
                 },
-                content = participants.Select(x =>
-                    new BinaryNode()
-                    {
-                        tag = "participant",
-                        attrs = { {"jid",x } }
-                    }
-                ).ToArray()
-            }]);
+                content = content.ToArray()
+            };
+        }
 
-            var metaData = ExtractGroupMetaData(result);
-            return metaData;
+        internal static string ShareHistoryModeWire(MemberShareHistoryMode mode)
+            => mode == MemberShareHistoryMode.AllMemberShare ? GroupMemberShareHistoryModes.AllMemberShare : GroupMemberShareHistoryModes.AdminShare;
+
+        /// <summary>
+        /// Baileys <c>groupMemberShareHistoryMode</c>: sets who may send the recent message history to new members. WA Web changes this with the MEX
+        /// mutation <c>WAWebMexUpdateGroupPropertyJobMutation</c>; any state other than <c>ACTIVE</c> in the answer is a failure (Boom 405).
+        /// </summary>
+        public async Task GroupMemberShareHistoryMode(string jid, MemberShareHistoryMode mode)
+        {
+            var result = await ExecuteWMexQuery<System.Text.Json.JsonElement?>(
+                new Dictionary<string, object?>
+                {
+                    ["group_id"] = jid,
+                    ["update"] = new Dictionary<string, object?> { ["member_share_group_history_mode"] = mode == MemberShareHistoryMode.AllMemberShare ? "ALL_MEMBER_SHARE" : "ADMIN_SHARE" },
+                },
+                QueryIds.GROUP_UPDATE_PROPERTY,
+                XWAPaths.xwa2_group_update_property).ConfigureAwait(false);
+            if (result is { ValueKind: System.Text.Json.JsonValueKind.Object } payload
+                && payload.TryGetProperty("state", out var state)
+                && state.ValueKind == System.Text.Json.JsonValueKind.String
+                && state.GetString() is { Length: > 0 } stateName
+                && stateName != "ACTIVE")
+            {
+                throw new Boom($"group property update failed, group is in {stateName} state", new BoomData(405) { Payload = payload.Clone() });
+            }
         }
 
         //groupLeave

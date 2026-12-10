@@ -70,6 +70,8 @@ namespace BaileysCSharp.Tests.Socket
                         : throw new InvalidOperationException("no group metadata expected for " + jid),
                 };
                 Socket = new TestSocket(config);
+                // my own account has no other devices: a group send looks my account up too
+                Socket.UserDevices.SetManyAsync([new KeyValuePair<string, FullJid[]>("9000000001", [])]).GetAwaiter().GetResult();
                 Connected = connected;
             }
 
@@ -516,6 +518,7 @@ namespace BaileysCSharp.Tests.Socket
             var group = LidGroup("pn");
             group.Participants = [];
             using var rig = await ConnectedRig(group);
+            await rig.Socket.UserDevices.SetManyAsync([new KeyValuePair<string, FullJid[]>("27000000001", [])]);
 
             await rig.Socket.RelayMessage(Group, Text(), new MessageRelayOptions { MessageID = "A2" });
             var stanza = rig.NextMessage();

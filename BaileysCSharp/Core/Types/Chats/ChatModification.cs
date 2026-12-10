@@ -67,3 +67,22 @@ namespace BaileysCSharp.Core.Types.Chats
         public List<MinimalMessage> LastMessages { get; set; }
     }
 }
+
+namespace BaileysCSharp.Core.Types.Chats
+{
+    /// <summary>
+    /// Baileys <c>{ groupHistoryToggle }</c> modification (group only): whether recent messages are shared by default when adding members. It is the
+    /// <c>group_history_toggle</c> app state action (WAWebGroupHistoryToggleSync).
+    /// </summary>
+    public class GroupHistoryToggleChatModification : ChatModification
+    {
+        public bool GroupHistoryToggle { get; set; }
+    }
+
+    /// <summary>The <c>group_history_toggle</c> app state action: index name and the <c>GroupHistoryToggleMode</c> values.</summary>
+    public static class GroupHistoryToggleIndex
+    {
+        /// <summary>App state index name, <c>WAWebSyncdConst.Actions.GroupHistoryToggle</c>.</summary>
+        public const string Action = "group_history_toggle";
+    }
+}

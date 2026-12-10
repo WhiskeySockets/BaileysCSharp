@@ -124,7 +124,9 @@ namespace BaileysCSharp.Core.WABinary
             {"product-catalog-image", "" },
             {"payment-bg-image", "Payment Background" },
             {"ptv", "Video" },
-            {"biz-cover-photo", "Image" }
+            {"biz-cover-photo", "Image" },
+            // group message history bundle; its HKDF info is this exact string, see MediaMessageUtil.HkdfInfoKey
+            {"group-history", "Group History" }
         };
 
     }

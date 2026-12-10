@@ -37,5 +37,11 @@ namespace BaileysCSharp.Core.Types.Sending.Interfaces
 
         /// <summary>Baileys <c>groupStatus</c>: marks the stanza as a group status (<c>&lt;meta is_group_status="true"/&gt;</c>); the jid must be a group. A retry resend of a group status carries the flag too.</summary>
         public bool GroupStatus { get; set; }
+
+        /// <summary>
+        /// Baileys <c>groupDirectReceivers</c>: send to these group members (and my other devices) with pairwise sessions only, as WA Web does for
+        /// history bundles (WAWebSendGroupDirectJob, FanoutType.GROUP_DIRECT). The jid must be a group.
+        /// </summary>
+        public List<string>? GroupDirectReceivers { get; set; }
     }
 }

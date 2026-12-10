@@ -137,6 +137,12 @@ namespace BaileysCSharp.Core.Signal
                         if (node.tag != "enc" && node.tag != "plaintext")
                             continue;
 
+                        // group direct sends (history bundles) carry an empty skmsg <enc> next to the pairwise one
+                        if (node.tag == "enc" && node.getattr("type") == "skmsg" && node.getattr("mediatype") == "group_history" && node.content is not byte[] { Length: > 0 })
+                        {
+                            continue;
+                        }
+
                         if (node.content is byte[] buffer)
                         {
                             decryptables += 1;

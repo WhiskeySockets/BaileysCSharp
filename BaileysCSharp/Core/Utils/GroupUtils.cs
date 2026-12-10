@@ -81,6 +81,7 @@ namespace BaileysCSharp.Core.Utils
                 IsCommunityAnnounce = GetBinaryNodeChild(group, "default_sub_group") != null,
                 JoinApprovalMode = GetBinaryNodeChild(group, "membership_approval_mode") != null,
                 MemberAddMode = GetBinaryNodeChildString(group, "member_add_mode") == "all_member_add",
+                MemberShareGroupHistoryMode = NullIfEmpty(GetBinaryNodeChildString(group, "member_share_group_history_mode")),
                 Participants = participantNodes.Select(ParseParticipant).ToArray(),
                 EphemeralDuration = !string.IsNullOrEmpty(eph) ? eph.ToUInt64() : null,
             };

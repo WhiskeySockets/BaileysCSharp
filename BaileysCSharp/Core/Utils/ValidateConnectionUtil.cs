@@ -30,12 +30,29 @@ namespace BaileysCSharp.Core.Utils
             var companion = new DeviceProps()
             {
                 Os = config.Browser[0],
-                PlatformType = DeviceProps.Types.PlatformType.Chrome,
-                RequireFullSync = config.SyncFullHistory
+                PlatformType = GetPlatformType(config.Browser[1]),
+                RequireFullSync = config.SyncFullHistory,
+                HistorySyncConfig = new DeviceProps.Types.HistorySyncConfig()
+                {
+                    StorageQuotaMb = 10240,
+                    InlineInitialPayloadInE2EeMsg = true,
+                    SupportCallLogHistory = false,
+                    SupportBotUserAgentChatHistory = true,
+                    SupportCagReactionsAndPolls = true,
+                    SupportBizHostedMsg = true,
+                    SupportRecentSyncChunkMessageCountTuning = true,
+                    SupportHostedGroupMsg = true,
+                    SupportFbidBotChatHistory = true,
+                    SupportMessageAssociation = true,
+                    // the companion can receive the recent messages of a group it joins (WAWebGroupHistory)
+                    SupportGroupHistory = true,
+                },
+                Version = new DeviceProps.Types.AppVersion() { Primary = 10, Secondary = 15, Tertiary = 7 },
             };
 
             var payload = GetClientPayload(config);
             payload.Passive = false;
+            payload.Pull = false;
             payload.DevicePairingData = new DevicePairingRegistrationData()
             {
                 BuildHash = appVersion.ToByteString(),
@@ -120,10 +137,40 @@ namespace BaileysCSharp.Core.Utils
             var decoded = JidUtils.JidDecode(user);
             var payload = GetClientPayload(config);
             payload.Passive = true;
+            payload.Pull = true;
             payload.Username = Convert.ToUInt64(decoded.User);
             payload.Device = decoded.Device.Value;
+            // upstream: hard set as false for now
+            payload.LidDbMigrated = false;
             return payload;
         }
+
+        /// <summary>
+        /// Baileys <c>getPlatformType</c>: the companion platform of the browser name; <c>android</c> is the phone, an unknown name is Chrome.
+        /// The proto enum names are matched without their underscores (<c>ANDROID_PHONE</c> is <c>AndroidPhone</c> in C#).
+        /// </summary>
+        internal static DeviceProps.Types.PlatformType GetPlatformType(string platform)
+        {
+            var name = platform.ToUpperInvariant();
+            if (name == "ANDROID")
+            {
+                return DeviceProps.Types.PlatformType.AndroidPhone;
+            }
+
+            var key = name.Replace("_", "");
+            foreach (var value in Enum.GetValues<DeviceProps.Types.PlatformType>())
+            {
+                if (value.ToString().Replace("_", "").Equals(key, StringComparison.OrdinalIgnoreCase) && value != DeviceProps.Types.PlatformType.Unknown)
+                {
+                    return value;
+                }
+            }
+
+            // proto3 style "UNKNOWN" is a valid enum name upstream (platformType 0); the C# enum maps it the same way
+            return key == "UNKNOWN" ? DeviceProps.Types.PlatformType.Unknown : DeviceProps.Types.PlatformType.Chrome;
+        }
+
+        private static bool IsAndroidBrowser(SocketConfig config) => config.Browser.Length > 1 && config.Browser[1].ToLowerInvariant().Contains("android");
 
         public static ClientPayload GetClientPayload(SocketConfig config)
         {
@@ -133,10 +180,20 @@ namespace BaileysCSharp.Core.Utils
                 ConnectReason = ConnectReason.UserActivated,
                 UserAgent = GetUserAgent(config),
             };
-            payload.WebInfo = new WebInfo()
+            // an android companion has no web info
+            if (!IsAndroidBrowser(config))
             {
-                WebSubPlatform = GetWebSubPlatform(config)
-            };
+                payload.WebInfo = new WebInfo()
+                {
+                    WebSubPlatform = GetWebSubPlatform(config)
+                };
+            }
+
+            if (!string.IsNullOrEmpty(config.PushName))
+            {
+                payload.PushName = config.PushName;
+            }
+
             return payload;
         }
 
@@ -161,13 +218,12 @@ namespace BaileysCSharp.Core.Utils
                     Secondary = config.Version[1],
                     Tertiary = config.Version[2],
                 },
-                Platform = UserAgent.Types.Platform.Web,
+                Platform = IsAndroidBrowser(config) ? UserAgent.Types.Platform.Android : UserAgent.Types.Platform.Web,
                 ReleaseChannel = UserAgent.Types.ReleaseChannel.Release,
                 Mcc = "000",
                 Mnc = "000",
                 OsVersion = "0.1",
-                Manufacturer = "",
-                Device = "Dekstop",
+                Device = "Desktop",
                 OsBuildNumber = "0.1",
                 LocaleLanguageIso6391 = "en",
                 LocaleCountryIso31661Alpha2 = config.CountryCode,

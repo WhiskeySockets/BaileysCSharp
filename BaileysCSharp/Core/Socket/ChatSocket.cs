@@ -287,7 +287,7 @@ namespace BaileysCSharp.Core.Socket
             {
                 // WhatsApp Web drops the secrets of messages these actions delete
                 _ = MessageSecretStore.ApplySyncAction(syncAction);
-                ProcessSyncAction(syncAction, EV, Creds, isInitialSync ? Creds.AccountSettings : null, StateReader, Logger);
+                ProcessSyncAction(syncAction, EV, Creds, isInitialSync ? Creds.AccountSettings : null, StateReader, Logger, isInitialSync);
             });
         }
 
@@ -907,6 +907,10 @@ namespace BaileysCSharp.Core.Socket
         }
 
         private WAPatchCreate ChatModificationToAppPatch(ChatModification modification, string jid)
+            => BuildAppPatch(modification, jid, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+
+        /// <summary>Baileys <c>chatModificationToAppPatch</c>; <paramref name="timestampMs"/> is the <c>Date.now()</c> it stamps on the SyncActionValue.</summary>
+        internal static WAPatchCreate BuildAppPatch(ChatModification modification, string jid, long timestampMs)
         {
             WAPatchCreate patch;
             if (modification is MuteChatModification mute)
@@ -917,8 +921,7 @@ namespace BaileysCSharp.Core.Socket
                     {
                         MuteAction = new SyncActionValue.Types.MuteAction()
                         {
-                            Muted = mute.Mute > 0,
-                            MuteEndTimestamp = mute.Mute.GetValueOrDefault(0)
+                            Muted = mute.Mute.GetValueOrDefault(0) != 0,
                         },
                     },
                     Index = ["mute", jid],
@@ -926,6 +929,8 @@ namespace BaileysCSharp.Core.Socket
                     ApiVersion = 2,
                     Operation = SyncdMutation.Types.SyncdOperation.Set,
                 };
+                // Baileys: muteEndTimestamp: mod.mute || undefined (absent when unmuting)
+                if (mute.Mute.GetValueOrDefault(0) != 0) patch.SyncAction.MuteAction.MuteEndTimestamp = mute.Mute!.Value;
             }
             else if (modification is ArchiveChatModification archive)
             {
@@ -1103,6 +1108,26 @@ namespace BaileysCSharp.Core.Socket
                     Operation = SyncdMutation.Types.SyncdOperation.Set,
                 };
             }
+            else if (modification is GroupHistoryToggleChatModification groupHistoryToggle)
+            {
+                // WAWebGroupHistoryToggleSync.getGroupHistoryToggleMutation
+                patch = new WAPatchCreate()
+                {
+                    SyncAction = new SyncActionValue()
+                    {
+                        GroupHistoryToggleAction = new SyncActionValue.Types.GroupHistoryToggleAction()
+                        {
+                            GroupHistoryToggleMode = groupHistoryToggle.GroupHistoryToggle
+                                ? SyncActionValue.Types.GroupHistoryToggleAction.Types.GroupHistoryToggleMode.On
+                                : SyncActionValue.Types.GroupHistoryToggleAction.Types.GroupHistoryToggleMode.Off
+                        }
+                    },
+                    Index = [GroupHistoryToggleIndex.Action, jid],
+                    Type = "regular_low",
+                    ApiVersion = 1,
+                    Operation = SyncdMutation.Types.SyncdOperation.Set,
+                };
+            }
             else if (modification is AddMessageLabelChatModification addmessage)
             {
                 patch = new WAPatchCreate()
@@ -1142,15 +1167,18 @@ namespace BaileysCSharp.Core.Socket
                 throw new NotSupportedException($"{modification.GetType().FullName} is not supported");
             }
 
+            // Baileys: patch.syncAction.timestamp = Date.now(); WhatsApp expects every SyncActionValue to carry it
+            patch.SyncAction.Timestamp = timestampMs;
+
             return patch;
         }
 
-        private SyncActionValue.Types.SyncActionMessageRange GetMessageRange(List<MinimalMessage> lastMessages)
+        private static SyncActionValue.Types.SyncActionMessageRange GetMessageRange(List<MinimalMessage> lastMessages)
         {
             var messageRange = new SyncActionValue.Types.SyncActionMessageRange();
 
             var lastMessage = lastMessages.LastOrDefault();
-            messageRange.LastMessageTimestamp = lastMessage.MessageTimestamp;
+            if (lastMessage != null) messageRange.LastMessageTimestamp = lastMessage.MessageTimestamp;
             foreach (var m in lastMessages)
             {
                 if (m.Key?.Id == null || m.Key?.RemoteJid == null)
@@ -1158,23 +1186,23 @@ namespace BaileysCSharp.Core.Socket
                     throw new Boom("Incomplete key", new BoomData(400));
                 }
 
-                if (JidUtils.IsJidGroup(m.Key.RemoteJid) && !m.Key.FromMe && m.Key.Participant != null)
+                if (JidUtils.IsJidGroup(m.Key.RemoteJid) && !m.Key.FromMe && string.IsNullOrEmpty(m.Key.Participant))
                 {
                     throw new Boom("Expected not from me message to have participant", new BoomData(400));
                 }
-                if (lastMessage?.MessageTimestamp == null || lastMessage.MessageTimestamp == 0)
+                if (m.MessageTimestamp == 0)
                 {
                     throw new Boom("Missing timestamp in last message list", new BoomData(400));
                 }
 
-                if (m.Key.Participant != null)
+                if (!string.IsNullOrEmpty(m.Key.Participant))
                 {
                     m.Key.Participant = JidUtils.JidNormalizedUser(m.Key.Participant);
                 }
                 messageRange.Messages.Add(new SyncActionValue.Types.SyncActionMessage()
                 {
                     Key = m.Key,
-                    Timestamp = m.MessageTimestamp
+                    // Baileys passes the MinimalMessage as a SyncActionMessage, so its messageTimestamp never reaches the wire: key only
                 });
             }
 

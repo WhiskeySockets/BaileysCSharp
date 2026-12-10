@@ -942,6 +942,8 @@ namespace BaileysCSharp.Tests.Socket
                 };
                 if (getMessage != null) config.GetMessage = (key, _) => getMessage(key);
                 Socket = new TestSocket(config);
+                // my own account has no other devices: a group send looks my account up too
+                Socket.UserDevices.SetManyAsync([new KeyValuePair<string, FullJid[]>("9000000001", [])]).GetAwaiter().GetResult();
                 tap = Socket.EV.OnSync(BaileysEvents.MessagesUpsert, m => Upserts.Enqueue(m));
             }
 

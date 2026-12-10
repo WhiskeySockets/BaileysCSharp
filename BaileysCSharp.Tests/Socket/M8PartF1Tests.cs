@@ -637,6 +637,8 @@ namespace BaileysCSharp.Tests.Socket
                     CachedGroupMetadata = (jid, _) => Task.FromResult<GroupMetadataModel?>(jid == Group ? group : null),
                 };
                 Socket = new TestSocket(config);
+                // my own account has no other devices: a group send looks my account up too
+                Socket.UserDevices.SetManyAsync([new KeyValuePair<string, FullJid[]>("9000000001", [])]).GetAwaiter().GetResult();
             }
 
             public async Task ConnectAsync()

@@ -3,6 +3,7 @@ using System.Text.Json;
 using BaileysCSharp.Core.Events;
 using BaileysCSharp.Core.Logging;
 using BaileysCSharp.Core.Types;
+using BaileysCSharp.Core.Types.Groups;
 using BaileysCSharp.Core.WABinary;
 using static BaileysCSharp.Core.Utils.GenericUtils;
 
@@ -24,9 +25,11 @@ namespace BaileysCSharp.Core.Utils
         private readonly ILogger _logger;
         private readonly TimeProvider _time;
         private readonly Func<IReadOnlyList<LidMapping>, Task> _storeLidMappings;
+        private readonly Func<string, bool> _shouldIgnoreJid;
 
-        public MexNotificationHandler(IEventEmitter ev, ILogger logger, TimeProvider time, Func<IReadOnlyList<LidMapping>, Task> storeLidMappings)
+        public MexNotificationHandler(IEventEmitter ev, ILogger logger, TimeProvider time, Func<IReadOnlyList<LidMapping>, Task> storeLidMappings, Func<string, bool>? shouldIgnoreJid = null)
         {
+            _shouldIgnoreJid = shouldIgnoreJid ?? (_ => false);
             _ev = ev;
             _logger = logger;
             _time = time;
@@ -88,6 +91,10 @@ namespace BaileysCSharp.Core.Utils
 
                         case "MessageCappingInfoNotification":
                             HandleMessageCappingNotification(data);
+                            break;
+
+                        case "NotificationGroupMemberShareGroupHistoryModePropertyUpdate":
+                            HandleGroupShareHistoryModeNotification(data);
                             break;
 
                         // newsletter ops still use the legacy <mex> child structure
@@ -154,6 +161,56 @@ namespace BaileysCSharp.Core.Utils
             _ev.Emit(BaileysEvents.ConnectionUpdate, new ConnectionUpdate
             {
                 ReachoutTimeLock = new ReachoutTimelockState { IsActive = true, TimeEnforcementEnds = timeEnforcementEnds, EnforcementType = enforcementType },
+            });
+        }
+
+        /// <summary>WAWebMexGroupPropertyUpdateNotificationHandler, <c>NotificationGroupMemberShareGroupHistoryModePropertyUpdate</c>: emits <c>groups.update</c> with the new mode and author.</summary>
+        private void HandleGroupShareHistoryModeNotification(JsonElement data)
+        {
+            if (!data.TryGetProperty("xwa2_notify_group_on_prop_change", out var payload) || payload.ValueKind != JsonValueKind.Object)
+            {
+                _logger.Warn("group share history mode notification missing or invalid payload");
+                return;
+            }
+
+            // external JSON: check the shape, a cast does not
+            var rawId = StringProperty(payload, "id");
+            var groupId = string.IsNullOrEmpty(rawId) ? "" : JidUtils.JidNormalizedUser(rawId);
+            string? mode = null;
+            if (payload.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object)
+            {
+                mode = StringProperty(properties, "member_share_group_history_mode");
+            }
+
+            if (!JidUtils.IsJidGroup(groupId) || string.IsNullOrEmpty(mode))
+            {
+                _logger.Warn(new { id = rawId }, "group share history mode notification missing or invalid payload");
+                return;
+            }
+
+            if (_shouldIgnoreJid(groupId))
+            {
+                return;
+            }
+
+            string? author = null;
+            string? authorPn = null;
+            if (payload.TryGetProperty("updated_by", out var updatedBy) && updatedBy.ValueKind == JsonValueKind.Object)
+            {
+                author = StringProperty(updatedBy, "id");
+                authorPn = StringProperty(updatedBy, "pn");
+            }
+
+            // WAWebGroupHistoryShareMode.getMemberShareGroupHistoryModeFromMexType maps anything else to admin_share
+            _ev.Emit(BaileysEvents.GroupsUpdate, (IReadOnlyList<GroupMetadataModel>)new[]
+            {
+                new GroupMetadataModel
+                {
+                    ID = groupId,
+                    MemberShareGroupHistoryMode = mode == "ALL_MEMBER_SHARE" ? GroupMemberShareHistoryModes.AllMemberShare : GroupMemberShareHistoryModes.AdminShare,
+                    Author = string.IsNullOrEmpty(author) ? null : author,
+                    AuthorPn = string.IsNullOrEmpty(authorPn) ? null : authorPn,
+                },
             });
         }
 

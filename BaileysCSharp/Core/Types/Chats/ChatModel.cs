@@ -32,6 +32,9 @@ namespace BaileysCSharp.Core.Types.Chats
         public long MuteEndTime { get; set; }
         public long Pinned { get; internal set; }
 
+        /// <summary>Baileys <c>groupHistoryToggle</c> (groups only): whether recent messages are shared by default when adding members (<c>group_history_toggle</c> app state). Null = unknown.</summary>
+        public bool? GroupHistoryToggle { get; set; }
+
         public bool IsGroup
         {
             get

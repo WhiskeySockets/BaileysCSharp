@@ -31,6 +31,9 @@ namespace BaileysCSharp.Core.Utils
         private readonly HttpClient? httpClient;
         private int connection;
 
+        /// <summary>Test hook: the AES IV for outgoing patches (null draws a random one).</summary>
+        internal byte[]? FixedIv { get; set; }
+
         public AppStateSyncer(ISignalKeyStore keys, Func<BinaryNode, Task<BinaryNode>> query, ILogger logger, AppStateMacVerification verification,
             Func<bool> isOpen, Func<string?> getMediaHost, BlockedCollections blocked, HttpClient? httpClient = null)
         {
@@ -249,7 +252,7 @@ namespace BaileysCSharp.Core.Utils
                     throw new Boom("app-state collection is not synchronized", new BoomData(409));
                 }
 
-                var (patch, state) = await ChatUtils.EncodeSyncdPatch(create, myAppStateKeyId, initial, keys).ConfigureAwait(false);
+                var (patch, state) = await ChatUtils.EncodeSyncdPatch(create, myAppStateKeyId, initial, keys, FixedIv).ConfigureAwait(false);
                 AssertConnection();
 
                 await AppStateQuery(new BinaryNode("collection", new BinaryNode("patch") { content = patch.ToByteArray() })

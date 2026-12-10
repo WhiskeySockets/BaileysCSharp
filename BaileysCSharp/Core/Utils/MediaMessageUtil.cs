@@ -43,6 +43,12 @@ namespace BaileysCSharp.Core.Utils
         public static byte[] HkdfInfoKey(string type)
         {
             type = type.ToLower();
+            // WAWebCryptoMediaTypeInfo: the group history bundle's info is the bare "Group History", not "WhatsApp ... Keys"
+            if (type == "group-history")
+            {
+                return Encoding.UTF8.GetBytes(Constants.MEDIA_HKDF_KEY_MAPPING[type]);
+            }
+
             var hkdfInfo = Constants.MEDIA_HKDF_KEY_MAPPING[type];
             return Encoding.UTF8.GetBytes($"WhatsApp {hkdfInfo} Keys");
         }
@@ -65,7 +71,8 @@ namespace BaileysCSharp.Core.Utils
             { "product-catalog-image","/product/image" },
             { "biz-cover-photo","/pps/biz-cover-photo" },
             { "md-app-state","" },
-            { "md-msg-hist","/mms/md-app-state" }
+            { "md-msg-hist","/mms/md-app-state" },
+            { "group-history","/mms/group-history" }
         };
 
         public static int GetStatusCodeForMediaRetry(string errorCode)

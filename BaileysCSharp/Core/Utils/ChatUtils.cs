@@ -317,9 +317,9 @@ namespace BaileysCSharp.Core.Utils
 
         /// <summary>
         /// Baileys <c>encodeSyncdPatch</c>: encrypts and MACs one mutation as a patch on top of <paramref name="state"/>. Returns the patch and the state after it
-        /// (version + 1, updated LTHash). <paramref name="state"/> is not modified.
+        /// (version + 1, updated LTHash). <paramref name="state"/> is not modified. <paramref name="iv"/> is for tests; null draws a random one.
         /// </summary>
-        internal static async Task<(SyncdPatch patch, LTHashState state)> EncodeSyncdPatch(WAPatchCreate create, string myAppStateKeyId, LTHashState state, ISignalKeyStore keys)
+        internal static async Task<(SyncdPatch patch, LTHashState state)> EncodeSyncdPatch(WAPatchCreate create, string myAppStateKeyId, LTHashState state, ISignalKeyStore keys, byte[]? iv = null)
         {
             var key = !string.IsNullOrEmpty(myAppStateKeyId) ? await keys.GetOneAsync(SignalKeyTypes.AppStateSyncKey, myAppStateKeyId).ConfigureAwait(false) : null;
             if (key == null)
@@ -339,7 +339,7 @@ namespace BaileysCSharp.Core.Utils
 
             var keyValue = MutationKeys(key.KeyData.ToByteArray());
 
-            var iv = System.Security.Cryptography.RandomNumberGenerator.GetBytes(16);
+            iv ??= System.Security.Cryptography.RandomNumberGenerator.GetBytes(16); // aesEncrypt: random IV prefixed to the ciphertext (fixed only by tests)
             var encValue = iv.Concat(CryptoUtils.EncryptAesCbc(encoded, keyValue.ValueEncryptionKey, iv)).ToArray();
             var valueMac = GenerateMac(create.Operation, encValue, encKeyId, keyValue.ValueMacKey);
             var indexMac = CryptoUtils.HmacSign(indexBuffer, keyValue.IndexKey);
@@ -435,9 +435,9 @@ namespace BaileysCSharp.Core.Utils
             return stream;
         }
 
-        internal static void ProcessSyncAction(ChatMutation syncAction, EventEmitter eV, AuthenticationCreds creds, AccountSettings? accountSettings, ISocketStateReader store, ILogger logger)
+        internal static void ProcessSyncAction(ChatMutation syncAction, EventEmitter eV, AuthenticationCreds creds, AccountSettings? accountSettings, ISocketStateReader store, ILogger logger, bool isInitialSync = false)
         {
-            var isInitialSync = accountSettings == null;
+            // Baileys: isInitialSync = !!initialSyncOpts. An explicit flag, not inferred from the settings, which can be absent on an initial sync
 
             logger?.Trace(new { syncAction, initialSync = isInitialSync }, "processing sync action");
 
@@ -555,10 +555,32 @@ namespace BaileysCSharp.Core.Utils
             }
             else if (action?.DeleteChatAction != null)
             {
-                var chat = store.GetContact(id);
-                if (chat != null)
+                // upstream: chats.delete is only emitted outside the initial sync (the typed contact emit it replaces had no event)
+                if (!isInitialSync && !string.IsNullOrEmpty(id))
                 {
-                    eV.Emit(EmitType.Delete, chat);
+                    eV.Emit(BaileysEvents.ChatsDelete, (IReadOnlyList<string>)new[] { id });
+                }
+            }
+            else if (type == GroupHistoryToggleIndex.Action)
+            {
+                // WAWebGroupHistoryToggleSync: only set mutations with an ON/OFF mode on a group are applied
+                var mode = action?.GroupHistoryToggleAction?.HasGroupHistoryToggleMode == true ? action.GroupHistoryToggleAction.GroupHistoryToggleMode : (SyncActionValue.Types.GroupHistoryToggleAction.Types.GroupHistoryToggleMode?)null;
+                if (!string.IsNullOrEmpty(id) && JidUtils.IsJidGroup(id)
+                    && (mode == SyncActionValue.Types.GroupHistoryToggleAction.Types.GroupHistoryToggleMode.On || mode == SyncActionValue.Types.GroupHistoryToggleAction.Types.GroupHistoryToggleMode.Off))
+                {
+                    var chatId = id;
+                    var update = new ChatUpdate
+                    {
+                        ID = chatId,
+                        GroupHistoryToggle = mode == SyncActionValue.Types.GroupHistoryToggleAction.Types.GroupHistoryToggleMode.On,
+                        // during the initial sync (the caller passes the account settings then) the update waits for the chat, like every chat update (getChatUpdateConditional)
+                        Conditional = isInitialSync ? view => view.HasHistoryChat(chatId) || view.HasChatUpsert(chatId) ? true : null : null,
+                    };
+                    eV.Emit(BaileysEvents.ChatsUpdate, (IReadOnlyList<ChatModel>)new ChatModel[] { update });
+                }
+                else
+                {
+                    logger?.Debug(new { id, mode }, "ignoring malformed group history toggle");
                 }
             }
             else

@@ -1,0 +1,166 @@
+{
+  "media": {
+    "mediaKeyHex": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+    "expandedHex": "86a37ed5ec1d8965364982dac4a009c1f2acdb7ca35245795727637d112d1e07aeabac9bca3e491c48e42694949d17b57192014dd5db7f7dcc53b3680b9661833c0ac08c8d609c67272109e19b47e7a8e7eac62164ee65a886f3b043376eff689e5ad2c92d5ca9e898ab6d53b8d3066e",
+    "plaintextHex": "030a11181f262d343b424950575e656c737a81888f969da4abb2b9c0c7ced5dce3eaf1f8ff060d141b222930373e454c535a61686f767d848b9299a0a7aeb5bcc3cad1d8dfe6edf4fb020910171e252c333a41484f565d646b727980878e959ca3aab1b8",
+    "encryptedHex": "ee4951d088d215347ba2944d6be073b91924b562085182a4f15da2f0fc1f625493e8debd200b85823b87bf41a354356d27962384dce130c108294392d27efc0a1eaf1b3b100adfebd0ff251c2359ef028b25ed591b6ff169ce4269c7344da4ffd6c2ea465307edd8c720d64cfe77213173466280280bd9687aaa",
+    "fileSha256Hex": "5a2cda2351d1cdd9dd7957e57c0b3c8522451f25b6494569b7e94388c46f0980",
+    "fileEncSha256Hex": "c084ae5a50960909c56e2ef549c8ced6c474e08787162743b9ecbd439138ca69"
+  },
+  "reporting": {
+    "secretHex": "0707070707070707070707070707070707070707070707070707070707070707",
+    "cases": [
+      {
+        "name": "conversation",
+        "stanzaId": "ID_conversation",
+        "senderJid": "999@lid",
+        "groupJid": "120363000000000000@g.us",
+        "messageHex": "0a056d73672041",
+        "contentHex": "0a056d73672041",
+        "keyHex": "47e7ddf08ecc4be8fa3703f89aec658f2850b14bc897cf7826b205d38f115405",
+        "tokenHex": "3d7da0ba2cc091515fa8f86b0819a39b"
+      },
+      {
+        "name": "extendedText",
+        "stanzaId": "ID_extendedText",
+        "senderJid": "999@lid",
+        "groupJid": "120363000000000000@g.us",
+        "messageHex": "321d0a0568656c6c6f121468747470733a2f2f6578616d706c652e74657374",
+        "contentHex": "32070a0568656c6c6f",
+        "keyHex": "edee32a15541a89084bb1e3d5a976a111fc16d899213a6c1cad7e794bfb46d59",
+        "tokenHex": "97385981cc78156ef61bdcf7c172954f"
+      },
+      {
+        "name": "image",
+        "stanzaId": "ID_image",
+        "senderJid": "999@lid",
+        "groupJid": "120363000000000000@g.us",
+        "messageHex": "1a1c0a0968747470733a2f2f78120a696d6167652f6a7065671a03636170",
+        "contentHex": "1a11120a696d6167652f6a7065671a03636170",
+        "keyHex": "0c8d2f2d20a91125141aae4a6905ba266bb26a568101c89f693f5d6e6ea2481f",
+        "tokenHex": "941a7cfacd32353fc2dd643498f9ad3a"
+      },
+      {
+        "name": "empty",
+        "stanzaId": "ID_empty",
+        "senderJid": "999@lid",
+        "groupJid": "120363000000000000@g.us",
+        "messageHex": "",
+        "contentHex": null,
+        "keyHex": "d2b1a34f691e345cbb2ad21c18ca4cb54f1d093519c9e9a8c501eeb0fa2cf85c",
+        "tokenHex": null
+      },
+      {
+        "name": "secretOnly",
+        "stanzaId": "ID_secretOnly",
+        "senderJid": "999@lid",
+        "groupJid": "120363000000000000@g.us",
+        "messageHex": "9a02221a200707070707070707070707070707070707070707070707070707070707070707",
+        "contentHex": null,
+        "keyHex": "30366a6d01860b2e33f7eed80f4487777f7cfa0dddd85aaf8a2b43e493211804",
+        "tokenHex": null
+      }
+    ]
+  },
+  "deviceProps": {
+    "historySyncConfig": {
+      "storageQuotaMb": "10240",
+      "inlineInitialPayloadInE2EeMsg": "true",
+      "recentSyncDaysLimit": "undefined",
+      "supportCallLogHistory": "false",
+      "supportBotUserAgentChatHistory": "true",
+      "supportCagReactionsAndPolls": "true",
+      "supportBizHostedMsg": "true",
+      "supportRecentSyncChunkMessageCountTuning": "true",
+      "supportHostedGroupMsg": "true",
+      "supportFbidBotChatHistory": "true",
+      "supportAddOnHistorySyncMigration": "undefined",
+      "supportMessageAssociation": "true",
+      "supportGroupHistory": "true",
+      "onDemandReady": "undefined",
+      "supportGuestChat": "undefined"
+    },
+    "version": [
+      10,
+      15,
+      7
+    ],
+    "cases": [
+      {
+        "os": "Mac OS",
+        "browser": "Chrome",
+        "platformType": "CHROME",
+        "requireFullSync": true,
+        "hex": "0a064d6163204f531206080a100f1807180120012a171880502001300038014001480150015801600170017801"
+      },
+      {
+        "os": "Ubuntu",
+        "browser": "Chrome",
+        "platformType": "CHROME",
+        "requireFullSync": false,
+        "hex": "0a065562756e74751206080a100f1807180120002a171880502001300038014001480150015801600170017801"
+      },
+      {
+        "os": "Mac OS",
+        "browser": "Desktop",
+        "platformType": "DESKTOP",
+        "requireFullSync": true,
+        "hex": "0a064d6163204f531206080a100f1807180720012a171880502001300038014001480150015801600170017801"
+      },
+      {
+        "os": "Baileys",
+        "browser": "android",
+        "platformType": "ANDROID_PHONE",
+        "requireFullSync": false,
+        "hex": "0a074261696c6579731206080a100f1807181020002a171880502001300038014001480150015801600170017801"
+      },
+      {
+        "os": "Windows",
+        "browser": "Edge",
+        "platformType": "EDGE",
+        "requireFullSync": true,
+        "hex": "0a0757696e646f77731206080a100f1807180620012a171880502001300038014001480150015801600170017801"
+      },
+      {
+        "os": "Baileys",
+        "browser": "Netscape",
+        "platformType": "CHROME",
+        "requireFullSync": false,
+        "hex": "0a074261696c6579731206080a100f1807180120002a171880502001300038014001480150015801600170017801"
+      }
+    ]
+  },
+  "userAgent": {
+    "device": "Desktop",
+    "osVersion": "0.1",
+    "osBuildNumber": "0.1",
+    "mnc": "000",
+    "mcc": "000"
+  },
+  "toggle": {
+    "index": "group_history_toggle",
+    "onHex": "8a06020801",
+    "offHex": "8a06020802"
+  },
+  "mex": {
+    "groupUpdatePropertyQueryId": "9418211574894172",
+    "variablesAll": "{\"variables\":{\"group_id\":\"120363000000000000@g.us\",\"update\":{\"member_share_group_history_mode\":\"ALL_MEMBER_SHARE\"}}}",
+    "variablesAdmin": "{\"variables\":{\"group_id\":\"120363000000000000@g.us\",\"update\":{\"member_share_group_history_mode\":\"ADMIN_SHARE\"}}}"
+  },
+  "limits": {
+    "messageCount": 100,
+    "timeLimitSeconds": 2592000
+  },
+  "constants": {
+    "mimetype": "application/protobuf",
+    "messageCountLimit": 100,
+    "timeLimitSeconds": 2592000,
+    "receiverTimeLimitSeconds": 3888000,
+    "bundleTimeLimitSeconds": 1209600,
+    "maxDownloadBytes": 16777216,
+    "maxRecords": 5000,
+    "maxInflatedBytes": 67108864,
+    "pinLimit": 1,
+    "reportingTokenVersion": 2
+  }
+}

@@ -62,7 +62,8 @@ namespace BaileysCSharp.Core.Socket
                 Ev,
                 Logger,
                 config.TimeProvider,
-                mappings => Repository.LidMapping.StoreLidPnMappingsAsync(mappings));
+                mappings => Repository.LidMapping.StoreLidPnMappingsAsync(mappings),
+                jid => SocketConfig.ShouldIgnoreJid(jid));
             events["CB:message"] = node => ProcessNode(OfflineNodeTypes.Message, node, "processing message", HandleMessage);
             // WhatsApp delivers contacts' status updates as a <status> stanza shaped like a status@broadcast <message>. Until it is
             // answered the server redelivers it on every reconnect and ends the stream (stream:error with an ack of class status)
@@ -1148,6 +1149,156 @@ namespace BaileysCSharp.Core.Socket
         /// Baileys <c>sendMessagesAgain</c>: answers a retry receipt by re-sending the messages (from the recent-message cache, then
         /// <see cref="SocketConfig.GetMessage"/>) to the device that asked, after making sure we have a usable session with it.
         /// </summary>
+        /// <summary>Bundles being imported or imported by this socket (newest 256), so a redelivered bundle is not imported twice automatically.</summary>
+        private readonly Dictionary<string, object> importedGroupHistoryBundles = new(StringComparer.Ordinal);
+        private readonly Queue<string> importedGroupHistoryOrder = new();
+
+        /// <summary>The HTTP client bundle downloads use; null is the shared media client. A test seam.</summary>
+        protected virtual HttpClient? GroupHistoryHttpClient => null;
+
+        /// <summary>
+        /// Baileys <c>importGroupHistoryBundle</c>: downloads a received MessageHistoryBundle, decodes it and emits its messages with
+        /// <c>messaging-history.set</c>. Each message carries <c>GroupHistoryIndividualMessageInfo.BundleMessageKey</c> = the bundle's key.
+        /// Follows WAWebGroupHistoryUtils.isValidHistoryBundleToProcess: the bundle must come from someone else in a group, list me in
+        /// <c>historyReceivers</c>, and be at most 14 days old. Returns the imported messages.
+        /// </summary>
+        public async Task<List<WebMessageInfo>> ImportGroupHistoryBundle(WebMessageInfo message)
+        {
+            var bundle = MessageUtil.NormalizeMessageContent(message.Message)?.MessageHistoryBundle;
+            if (bundle == null)
+            {
+                throw new Boom("message is not a group history bundle", new BoomData(400));
+            }
+
+            var groupJid = message.Key?.RemoteJid;
+            if (string.IsNullOrEmpty(groupJid) || !JidUtils.IsJidGroup(groupJid) || message.Key!.FromMe)
+            {
+                throw new Boom("only bundles received from others in a group can be imported", new BoomData(400));
+            }
+
+            var meId = Creds.Me.ID;
+            var meLid = Creds.Me.LID;
+            if (!GroupHistoryUtil.IsGroupHistoryReceiver(bundle.MessageHistoryMetadata, [meId, meLid]))
+            {
+                throw new Boom("this bundle is not addressed to me", new BoomData(403));
+            }
+
+            // WAWebGroupHistoryUtils.isGroupHistoryBundleExpired: a bundle without a timestamp counts as expired
+            var sentAt = message.HasMessageTimestamp ? (long)message.MessageTimestamp : 0;
+            if (!(sentAt > 0) || sentAt + GroupHistoryUtil.GroupHistoryBundleTimeLimitSeconds < SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds())
+            {
+                throw new Boom("group history bundle expired", new BoomData(410));
+            }
+
+            var history = await GroupHistoryUtil.DownloadGroupHistoryBundle(bundle, new MediaDownloadOptions { Host = MediaHost }, GroupHistoryHttpClient).ConfigureAwait(false);
+            var messages = GroupHistoryUtil.ProcessGroupHistoryBundle(message, history, meId, meLid, SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds());
+            // imported messages skip ProcessMessage, so their secrets (poll votes, edits, ...) are stored here
+            MessageSecretStore.RememberMessages(messages);
+            Logger.Info(new { bundle = message.Key.Id, group = groupJid, count = messages.Count }, "imported group history bundle");
+            if (messages.Count > 0)
+            {
+                EV.Emit(BaileysEvents.MessagingHistorySet, new MessageHistoryModel([], [], messages, false));
+            }
+
+            return messages;
+        }
+
+        /// <summary>Marks a bundle as being imported; false when it already is or was.</summary>
+        private bool TryMarkGroupHistoryImport(string dedupeKey, object attempt)
+        {
+            lock (importedGroupHistoryBundles)
+            {
+                if (importedGroupHistoryBundles.ContainsKey(dedupeKey))
+                {
+                    return false;
+                }
+
+                importedGroupHistoryBundles[dedupeKey] = attempt;
+                importedGroupHistoryOrder.Enqueue(dedupeKey);
+                while (importedGroupHistoryOrder.Count > 256)
+                {
+                    importedGroupHistoryBundles.Remove(importedGroupHistoryOrder.Dequeue());
+                }
+
+                return true;
+            }
+        }
+
+        private void MaybeAutoImportGroupHistory(WebMessageInfo msg)
+        {
+            var bundle = MessageUtil.NormalizeMessageContent(msg.Message)?.MessageHistoryBundle;
+            var bundleId = msg.Key?.Id;
+            if (!SocketConfig.AutoImportGroupHistory || bundle == null || msg.Key!.FromMe || string.IsNullOrEmpty(bundleId))
+            {
+                return;
+            }
+
+            if (!GroupHistoryUtil.IsGroupHistoryReceiver(bundle.MessageHistoryMetadata, [Creds.Me.ID, Creds.Me.LID]))
+            {
+                return;
+            }
+
+            var dedupeKey = $"{msg.Key.RemoteJid}:{bundleId}";
+            // marked before the import so a concurrent redelivery is skipped; a failed import is unmarked so it can be retried
+            // each attempt has its own marker, so a failing attempt never unmarks a newer one for the same bundle
+            var attempt = new object();
+            if (!TryMarkGroupHistoryImport(dedupeKey, attempt))
+            {
+                return;
+            }
+
+            _ = DetachedTask.Run(async () =>
+            {
+                try
+                {
+                    await ImportGroupHistoryBundle(msg).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    lock (importedGroupHistoryBundles)
+                    {
+                        if (importedGroupHistoryBundles.TryGetValue(dedupeKey, out var current) && ReferenceEquals(current, attempt))
+                        {
+                            importedGroupHistoryBundles.Remove(dedupeKey);
+                        }
+                    }
+
+                    Logger.Error(new { ex.Message, msgId = bundleId }, "autoImportGroupHistory failed");
+                }
+            });
+        }
+
+        /// <summary>Whether a retry requester may get a history bundle again: one of its receivers, or me.</summary>
+        private async Task<bool> IsAllowedGroupHistoryRetry(Message.Types.MessageHistoryBundle bundle, string requester)
+        {
+            var meId = Creds.Me.ID;
+            var meLid = Creds.Me.LID;
+            if (JidUtils.AreJidsSameUser(requester, meId) || (!string.IsNullOrEmpty(meLid) && JidUtils.AreJidsSameUser(requester, meLid)))
+            {
+                return true;
+            }
+
+            var user = JidUtils.JidNormalizedUser(requester);
+            if (GroupHistoryUtil.IsGroupHistoryReceiver(bundle.MessageHistoryMetadata, [user]))
+            {
+                return true;
+            }
+
+            // receivers are named in the group's addressing, the retry may come in the other one
+            try
+            {
+                var alternate = JidUtils.IsLidUser(user)
+                    ? await Repository.LidMapping.GetPnForLidAsync(user).ConfigureAwait(false)
+                    : await Repository.LidMapping.GetLidForPnAsync(user).ConfigureAwait(false);
+                return GroupHistoryUtil.IsGroupHistoryReceiver(bundle.MessageHistoryMetadata, [alternate]);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.Warn(new { ex.Message, requester }, "failed to map history bundle retry requester");
+                return false;
+            }
+        }
+
         private async Task SendMessagesAgain(MessageKey key, List<string> ids, BinaryNode? retryNode, BinaryNode receiptNode)
         {
             var remoteJid = key.RemoteJid;
@@ -1159,6 +1310,7 @@ namespace BaileysCSharp.Core.Socket
             var msgs = new List<Message?>();
             // ids of messages sent as a group status: their resend carries the group status flag again (addons are not wrapped, so the flag is kept)
             var groupStatusIds = new HashSet<string>(StringComparer.Ordinal);
+            var deniedBundle = false;
             foreach (var id in ids)
             {
                 Message? msg = null;
@@ -1191,7 +1343,23 @@ namespace BaileysCSharp.Core.Socket
                 {
                     groupStatusIds.Add(id);
                 }
+
+                // a bundle only ever goes pairwise to its receivers and my devices; refuse others before any session work
+                var historyBundle = msg != null ? MessageUtil.NormalizeMessageContent(msg)?.MessageHistoryBundle : null;
+                if (historyBundle != null && !await IsAllowedGroupHistoryRetry(historyBundle, participant).ConfigureAwait(false))
+                {
+                    Logger.Warn(new { jid = remoteJid, id, participant }, "ignoring history bundle retry from a non-receiver");
+                    msg = null;
+                    deniedBundle = true;
+                }
+
                 msgs.Add(msg);
+            }
+
+            // a denied bundle must not reset the requester's session or the group's sender-key markers
+            if (deniedBundle && !msgs.Any(m => m != null))
+            {
+                return;
             }
 
             // if it's the primary jid sending the request
@@ -1300,7 +1468,16 @@ namespace BaileysCSharp.Core.Socket
                         msgRelayOpts.GroupStatus = true;
                     }
 
-                    if (sendToAll)
+                    if (MessageUtil.NormalizeMessageContent(msg)?.MessageHistoryBundle != null)
+                    {
+                        // receivers were checked above; a bundle is resent to the requesting device only
+                        msgRelayOpts.Participant = new MessageParticipant()
+                        {
+                            Jid = participant,
+                            Count = Convert.ToUInt64(retryNode?.getattr("count") ?? "1"),
+                        };
+                    }
+                    else if (sendToAll)
                     {
                         msgRelayOpts.UseUserDevicesCache = false;
                     }
@@ -1748,6 +1925,7 @@ namespace BaileysCSharp.Core.Socket
                     CleanMessage(msg.Msg, Creds.Me.ID);
 
                     await UpsertMessage(msg.Msg, node.getattr("offline") != null ? MessageEventType.Append : MessageEventType.Notify);
+                    MaybeAutoImportGroupHistory(msg.Msg);
                 }).ConfigureAwait(false);
             }
             catch (Exception ex)

@@ -19,6 +19,7 @@ namespace BaileysCSharp.Core.Types.Sending
         public Proto.WebMessageInfo? NewsletterMessage { get; set; }
         public bool AwaitServerAck { get; set; }
         public bool GroupStatus { get; set; }
+        public List<string>? GroupDirectReceivers { get; set; }
         public string MessageID { get; set; }
     }
 }

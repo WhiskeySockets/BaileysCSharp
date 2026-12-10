@@ -23,6 +23,7 @@ using static BaileysCSharp.Core.WABinary.Constants;
 using static BaileysCSharp.Core.Utils.ValidateConnectionUtil;
 using static BaileysCSharp.Core.Utils.SignalUtils;
 using System.Collections.Generic;
+using System.Security.Cryptography;
 using Google.Protobuf;
 using BaileysCSharp.Core.Signal.LibSignal;
 using Org.BouncyCastle.Asn1.X509;
@@ -1030,11 +1031,13 @@ namespace BaileysCSharp.Core.Socket
 
                 if (isGroupOrStatus && !isRetryResend) // Group and Status
                 {
+                    var groupDirect = isGroup && options.GroupDirectReceivers != null;
                     // a status has no group metadata: its audience is the status jid list
                     GroupMetadataModel? groupData = null;
                     if (!isStatus)
                     {
-                        groupData = await SocketConfig.CachedGroupMetadata(jid, CancellationToken.None);
+                        // a group direct send checks its receivers against the live roster, not a cache that can lag
+                        groupData = groupDirect ? null : await SocketConfig.CachedGroupMetadata(jid, CancellationToken.None);
                         groupData ??= await GroupMetaData(jid);
                     }
 
@@ -1045,7 +1048,7 @@ namespace BaileysCSharp.Core.Socket
                         foreach (var (memoryJid, has) in storedMemory) senderKeyMap[memoryJid] = has;
                     }
 
-                    var participantsList = groupData?.Participants.Select(x => x.ID).ToList() ?? new List<string>();
+                    var participantsList = groupData?.Participants?.Select(x => x.ID).ToList() ?? new List<string>();
 
                     if (groupData?.EphemeralDuration is > 0)
                     {
@@ -1062,70 +1065,98 @@ namespace BaileysCSharp.Core.Socket
                         additionalAttributes["addressing_mode"] = !string.IsNullOrEmpty(groupData?.AddressingMode) ? groupData!.AddressingMode! : "lid";
                     }
 
-                    var additionalDevices = await GetUSyncDevices(participantsList.ToArray(), useUserDevicesCache, false);
-                    devices.AddRange(additionalDevices);
-
-                    var patched = SocketConfig.PatchMessageBeforeSending(message, []);
-                    reportingMessage = patched;
-                    var bytes = EncodeWAMessage(patched);
-
-                    var groupAddressingMode = additionalAttributes.TryGetValue("addressing_mode", out var attrMode) && !string.IsNullOrEmpty(attrMode)
-                        ? attrMode
-                        : !string.IsNullOrEmpty(groupData?.AddressingMode) ? groupData!.AddressingMode! : "lid";
-                    var groupSenderIdentity = groupAddressingMode == "lid" && !string.IsNullOrEmpty(meLid) ? meLid : meId;
-
-                    var encGroup = await Repository.EncryptGroupMessageAsync(destinationJid, groupSenderIdentity, bytes);
-
-                    var senderKeyJids = new List<string>();
-                    // ensure a connection is established with every device
-                    foreach (var item in devices)
+                    if (groupDirect)
                     {
-                        var deviceJid = DeviceJid(item, isLid);
-                        // hosted devices (and the hosted device id 99) never get a sender key
-                        if (IsHostedLidUser(deviceJid) || IsHostedPnUser(deviceJid) || item.Device == 99) continue;
-                        if (!(senderKeyMap.TryGetValue(deviceJid, out var hasKey) && hasKey))
+                        // WAWebSendGroupDirectJob: the message goes to the receivers and my other devices only, with pairwise sessions
+                        var direct = await BuildGroupDirectNodesAsync(groupData, options.GroupDirectReceivers!, additionalAttributes, meId, meLid, useUserDevicesCache, meMsg, message, encAttrs).ConfigureAwait(false);
+                        participants.AddRange(direct.Nodes);
+                        shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || direct.ShouldIncludeDeviceIdentity;
+                        // a bundle carries per-message tokens instead (WAWebReportingTokenUtils.genReportingTokenBodyForStanza)
+                        reportingMessage = null;
+                        // WAWebSendMsgCreateFanoutStanza adds an empty skmsg <enc> to group direct sends
+                        var emptySkmsg = new BinaryNode() { tag = "enc", attrs = { { "v", "2" }, { "type", "skmsg" } } };
+                        foreach (var attr in encAttrs) emptySkmsg.attrs[attr.Key] = attr.Value;
+                        binaryNodeContent.Add(emptySkmsg);
+                    }
+                    else
+                    {
+                        if (isGroup)
                         {
-                            senderKeyJids.Add(deviceJid);
+                            // my own account always gets the sender key (my primary phone and other companions read the group too), also when the roster
+                            // lacks me or lists me by phone number; the roster entry is replaced by my identity in the group's addressing
+                            var ownGroupJid = JidNormalizedUser(additionalAttributes["addressing_mode"] == "lid" && !string.IsNullOrEmpty(meLid) ? meLid : meId);
+                            var ownPnUser = JidDecode(meId)?.User;
+                            var ownLidUser = string.IsNullOrEmpty(meLid) ? null : JidDecode(meLid)?.User;
+                            participantsList.RemoveAll(p => JidDecode(p)?.User is { } u && (u == ownPnUser || u == ownLidUser));
+                            participantsList.Add(ownGroupJid);
                         }
-                    }
 
-                    // if there are some participants with whom the session has not been established
-                    // if there are, we re-send the senderkey
-                    if (senderKeyJids.Count > 0)
-                    {
-                        var senderKeyMsg = new Message()
+                        var additionalDevices = await GetUSyncDevices(participantsList.ToArray(), useUserDevicesCache, false);
+                        devices.AddRange(additionalDevices);
+                        Logger.Debug(new { jid, addressing = additionalAttributes.GetValueOrDefault("addressing_mode"), participants = participantsList.Count, devices = devices.Select(d => DeviceJid(d, isLid)).ToArray() }, "group devices");
+
+                        var patched = SocketConfig.PatchMessageBeforeSending(message, []);
+                        reportingMessage = patched;
+                        var bytes = EncodeWAMessage(patched);
+
+                        var groupAddressingMode = additionalAttributes.TryGetValue("addressing_mode", out var attrMode) && !string.IsNullOrEmpty(attrMode)
+                            ? attrMode
+                            : !string.IsNullOrEmpty(groupData?.AddressingMode) ? groupData!.AddressingMode! : "lid";
+                        var groupSenderIdentity = groupAddressingMode == "lid" && !string.IsNullOrEmpty(meLid) ? meLid : meId;
+
+                        var encGroup = await Repository.EncryptGroupMessageAsync(destinationJid, groupSenderIdentity, bytes);
+
+                        var senderKeyJids = new List<string>();
+                        // ensure a connection is established with every device
+                        foreach (var item in devices)
                         {
-                            SenderKeyDistributionMessage = new Message.Types.SenderKeyDistributionMessage()
+                            var deviceJid = DeviceJid(item, isLid);
+                            // hosted devices (and the hosted device id 99) never get a sender key
+                            if (IsHostedLidUser(deviceJid) || IsHostedPnUser(deviceJid) || item.Device == 99) continue;
+                            if (!(senderKeyMap.TryGetValue(deviceJid, out var hasKey) && hasKey))
                             {
-                                AxolotlSenderKeyDistributionMessage = encGroup.SenderKeyDistributionMessage.ToByteString(),
-                                GroupId = destinationJid
+                                senderKeyJids.Add(deviceJid);
                             }
-                        };
+                        }
 
-                        await AssertSessions(senderKeyJids, false);
-
-                        var result = await CreateParticipantNodesAsync(senderKeyJids.ToArray(), senderKeyMsg, encAttrs);
-                        shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || result.ShouldIncludeDeviceIdentity;
-
-                        participants.AddRange(result.Nodes);
-                        // only the devices that actually got the distribution message
-                        senderKeyMemoryUpdate = result.Nodes.Length > 0
-                            ? result.Nodes.ToDictionary(node => node.attrs["jid"], _ => true)
-                            : null;
-                    }
-
-                    var skmsgNode = new BinaryNode()
-                    {
-                        tag = "enc",
-                        attrs =
+                        // if there are some participants with whom the session has not been established
+                        // if there are, we re-send the senderkey
+                        if (senderKeyJids.Count > 0)
                         {
-                            {"v","2" },
-                            {"type","skmsg" },
-                        },
-                        content = encGroup.CipherText
-                    };
-                    foreach (var attr in encAttrs) skmsgNode.attrs[attr.Key] = attr.Value;
-                    binaryNodeContent.Add(skmsgNode);
+                            var senderKeyMsg = new Message()
+                            {
+                                SenderKeyDistributionMessage = new Message.Types.SenderKeyDistributionMessage()
+                                {
+                                    AxolotlSenderKeyDistributionMessage = encGroup.SenderKeyDistributionMessage.ToByteString(),
+                                    GroupId = destinationJid
+                                }
+                            };
+
+                            await AssertSessions(senderKeyJids, false);
+
+                            var result = await CreateParticipantNodesAsync(senderKeyJids.ToArray(), senderKeyMsg, encAttrs);
+                            shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || result.ShouldIncludeDeviceIdentity;
+
+                            participants.AddRange(result.Nodes);
+                            // only the devices that actually got the distribution message
+                            senderKeyMemoryUpdate = result.Nodes.Length > 0
+                                ? result.Nodes.ToDictionary(node => node.attrs["jid"], _ => true)
+                                : null;
+                        }
+
+                        var skmsgNode = new BinaryNode()
+                        {
+                            tag = "enc",
+                            attrs =
+                            {
+                                {"v","2" },
+                                {"type","skmsg" },
+                            },
+                            content = encGroup.CipherText
+                        };
+                        foreach (var attr in encAttrs) skmsgNode.attrs[attr.Key] = attr.Value;
+                        binaryNodeContent.Add(skmsgNode);
+                    }
                 }
                 else
                 {
@@ -1236,6 +1267,7 @@ namespace BaileysCSharp.Core.Socket
                         : EncodeWAMessage(messageToSend);
 
                     var enc = await Repository.EncryptMessageAsync(participantJid, encodedMessageToSend);
+                    Logger.Debug(new { jid = participantJid, type = enc.Type, address = new ProtocolAddress(participantJid).ToString(), isMe, count = options.Participant.Count }, "retry enc node");
                     binaryNodeContent.Add(MessageStanzaUtil.BuildRetryEncNode(enc.Type, enc.CipherText, options.Participant.Count, encAttrs));
                 }
             }
@@ -1644,8 +1676,317 @@ namespace BaileysCSharp.Core.Socket
                     "createParticipantNodes: partial encryption failure");
             }
 
+            Logger.Debug(new { recipients = nodes.Select(n => new { jid = n.attrs["jid"], type = ((BinaryNode[])n.content!)[0].attrs["type"], address = new ProtocolAddress(n.attrs["jid"]).ToString(), dsm = dsmBytes != null && IsOwnDevice(n.attrs["jid"]) && n.attrs["jid"] != meId && n.attrs["jid"] != meLid }).ToArray(), failed = failures.Select(f => f.Jid).ToArray() }, "participant enc nodes");
+
             result.Nodes = nodes.ToArray();
             result.Failures = failures;
+            return result;
+        }
+
+        // ------------------------------------------------------------------------------------------------ group history
+
+        /// <summary>Baileys <c>resolveGroupDirectRecipients</c>: maps receivers to the participant ids of the group, so the fanout uses the group's addressing.</summary>
+        internal static List<string> ResolveGroupDirectRecipients(IEnumerable<string> receivers, IEnumerable<GroupParticipantModel> participants)
+        {
+            var result = new List<string>();
+            var roster = participants.ToList();
+            foreach (var receiver in receivers)
+            {
+                var participant = roster.FirstOrDefault(p =>
+                    AreJidsSameUser(p.ID, receiver)
+                    || (!string.IsNullOrEmpty(p.Lid) && AreJidsSameUser(p.Lid, receiver))
+                    || (!string.IsNullOrEmpty(p.PhoneNumber) && AreJidsSameUser(p.PhoneNumber, receiver)));
+                if (participant != null)
+                {
+                    var id = JidNormalizedUser(participant.ID);
+                    if (!result.Contains(id)) result.Add(id);
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// The participant nodes of a group direct send (WAWebSendGroupDirectJob): the receivers' devices get the message and my other devices the
+        /// device sent wrapper, all with pairwise sessions. A receiver that left the group meanwhile fails the send (409), one without a reachable
+        /// device too (500), as the bundle and its notice already name every receiver.
+        /// </summary>
+        private async Task<ParticipantNode> BuildGroupDirectNodesAsync(GroupMetadataModel? groupData, IReadOnlyList<string> groupDirectReceivers, IReadOnlyDictionary<string, string> additionalAttributes,
+            string meId, string? meLid, bool useUserDevicesCache, Message meMsg, Message message, Dictionary<string, string> encAttrs)
+        {
+            var groupAddressingMode = additionalAttributes.TryGetValue("addressing_mode", out var mode) && !string.IsNullOrEmpty(mode) ? mode : "lid";
+            var meForGroup = JidNormalizedUser(groupAddressingMode == "lid" && !string.IsNullOrEmpty(meLid) ? meLid : meId);
+            // WAWebGroupHistorySendGroupMsgJobUtils: only receivers that are participants, plus me
+            var groupParticipants = groupData?.Participants ?? [];
+            // the bundle and its notice already name every receiver, so one that left in the meantime fails the send
+            var departed = groupDirectReceivers.Where(receiver => ResolveGroupDirectRecipients([receiver], groupParticipants).Count == 0).ToList();
+            if (departed.Count > 0)
+            {
+                throw new Boom("some receivers are no longer participants of the group", new BoomData(409, new Dictionary<string, string> { ["receivers"] = string.Join(",", departed) }));
+            }
+
+            var recipients = ResolveGroupDirectRecipients(groupDirectReceivers, groupParticipants);
+            if (recipients.Count == 0)
+            {
+                throw new Boom("no receivers given for a group direct send", new BoomData(400));
+            }
+
+            var groupDevices = await GetUSyncDevices([.. recipients, meForGroup], useUserDevicesCache, false).ConfigureAwait(false);
+            var mePnUser = JidDecode(meId).User;
+            var meLidUser = string.IsNullOrEmpty(meLid) ? null : JidDecode(meLid)?.User;
+            var meRecipients = new List<string>();
+            var otherRecipients = new List<string>();
+            foreach (var device in groupDevices)
+            {
+                if (device.Jid == meId || device.Jid == meLid || TcTokenUtils.IsJidBot(device.Jid))
+                {
+                    continue;
+                }
+
+                if (device.User == mePnUser || device.User == meLidUser)
+                {
+                    meRecipients.Add(device.Jid);
+                }
+                else
+                {
+                    otherRecipients.Add(device.Jid);
+                }
+            }
+
+            await AssertSessions([.. meRecipients, .. otherRecipients], false).ConfigureAwait(false);
+            var meResult = await CreateParticipantNodesAsync(meRecipients.ToArray(), meMsg, encAttrs).ConfigureAwait(false);
+            var otherResult = await CreateParticipantNodesAsync(otherRecipients.ToArray(), message, encAttrs).ConfigureAwait(false);
+
+            // every receiver needs at least one device node, or the bundle would name a receiver it never reached
+            var deliveredUsers = otherResult.Nodes.Select(node => JidDecode(node.attrs["jid"])?.User).ToHashSet();
+            var undelivered = recipients.Where(recipient =>
+            {
+                var recipientUser = JidDecode(recipient)?.User;
+                return recipientUser != mePnUser && recipientUser != meLidUser && !deliveredUsers.Contains(recipientUser);
+            }).ToList();
+            if (undelivered.Count > 0)
+            {
+                throw new Boom("could not encrypt the message for every receiver", new BoomData(500, new Dictionary<string, string> { ["receivers"] = string.Join(",", undelivered) }));
+            }
+
+            return new ParticipantNode
+            {
+                Nodes = [.. meResult.Nodes, .. otherResult.Nodes],
+                ShouldIncludeDeviceIdentity = meResult.ShouldIncludeDeviceIdentity || otherResult.ShouldIncludeDeviceIdentity,
+            };
+        }
+
+        /// <summary>
+        /// Baileys <c>sendGroupHistory</c>: sends recent group messages to new members, like WhatsApp's "Send message history".
+        /// Baileys keeps no message store, so the app passes the messages it has for the group. The ones WA Web would share are picked (last 30 days, at
+        /// most 100, supported types), packed into a GroupHistory bundle, zlib compressed, encrypted and uploaded as <c>group-history</c> media. The
+        /// <c>MessageHistoryBundle</c> message goes to the receivers and my other devices only, with pairwise sessions (WAWebSendGroupDirectJob). After the
+        /// server acknowledges it, a <c>MessageHistoryNotice</c> goes to the whole group. WhatsApp only lets admins send history, or every member when
+        /// the group's <c>MemberShareGroupHistoryMode</c> is <c>all_member_share</c>. The library does not remember who already received the history:
+        /// every call sends to every receiver given.
+        /// </summary>
+        public async Task<SendGroupHistoryResult> SendGroupHistory(string groupJid, IReadOnlyList<string> receivers, IEnumerable<WebMessageInfo> messages, SendGroupHistoryOptions? options = null)
+        {
+            options ??= new SendGroupHistoryOptions();
+            if (!IsJidGroup(groupJid))
+            {
+                throw new Boom("group history can only be sent to a group", new BoomData(400));
+            }
+
+            if (receivers.Count == 0)
+            {
+                throw new Boom("no history receivers given", new BoomData(400));
+            }
+
+            // WA Web names the receivers by their participant id, so a LID group gets LIDs
+            var cachedMeta = await SocketConfig.CachedGroupMetadata(groupJid, CancellationToken.None).ConfigureAwait(false);
+            bool ResolvesAll(IEnumerable<GroupParticipantModel> participants) => receivers.All(receiver => ResolveGroupDirectRecipients([receiver], participants).Count > 0);
+            // a cache from before a receiver joined must not reject them, so an incomplete match reads the live roster
+            var groupData = cachedMeta?.Participants != null && ResolvesAll(cachedMeta.Participants)
+                ? cachedMeta
+                : await GroupMetaData(groupJid).ConfigureAwait(false);
+            var historyReceivers = ResolveGroupDirectRecipients(receivers, groupData?.Participants ?? []);
+            if (historyReceivers.Count == 0)
+            {
+                throw new Boom("none of the receivers is a participant of the group", new BoomData(400));
+            }
+
+            if (options.TimeLimitSeconds is { } requested && !(double.IsFinite(requested) && requested > 0))
+            {
+                throw new Boom("timeLimitSeconds must be a positive number", new BoomData(400));
+            }
+
+            // a longer window than WA Web's 30 days is not allowed; shorter ones share less
+            var timeLimitSeconds = (long)Math.Min(options.TimeLimitSeconds ?? GroupHistoryUtil.GroupHistoryTimeLimitSeconds, GroupHistoryUtil.GroupHistoryTimeLimitSeconds);
+            var selectionNow = SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds();
+            var selected = GroupHistoryUtil.SelectGroupHistoryMessages(groupJid, messages, new SelectGroupHistoryOptions { Now = selectionNow, Limit = options.Limit, TimeLimitSeconds = timeLimitSeconds });
+            if (selected.Count == 0)
+            {
+                throw new Boom("none of the messages can be shared as group history", new BoomData(400));
+            }
+
+            var pins = GroupHistoryUtil.SelectOutOfWindowPinnedMessages(groupJid, options.PinnedMessages ?? [], selected, new SelectGroupHistoryOptions { Now = selectionNow, TimeLimitSeconds = timeLimitSeconds });
+            // only comments on bundled messages (in-window or pinned), so every imported comment has its parent
+            var bundledById = new Dictionary<string, List<MessageKey>>(StringComparer.Ordinal);
+            foreach (var msg in selected.Concat(pins))
+            {
+                if (string.IsNullOrEmpty(msg.Key.Id)) continue;
+                if (!bundledById.TryGetValue(msg.Key.Id, out var sameId)) bundledById[msg.Key.Id] = sameId = new List<MessageKey>();
+                sameId.Add(msg.Key);
+            }
+
+            static bool SameAuthor(MessageKey a, MessageKey b)
+                => a.FromMe || b.FromMe
+                    ? a.FromMe == b.FromMe
+                    : !string.IsNullOrEmpty(a.Participant) && AreJidsSameUser(a.Participant, string.IsNullOrEmpty(b.Participant) ? null : b.Participant);
+            bool HasBundledParent(MessageKey? parent)
+            {
+                if (parent == null || string.IsNullOrEmpty(parent.Id) || !bundledById.TryGetValue(parent.Id, out var candidates)) return false;
+                // a parent that names its author must match it; an ID-only parent may use the only candidate
+                if (parent.FromMe || !string.IsNullOrEmpty(parent.Participant)) return candidates.Any(key => SameAuthor(key, parent));
+                return candidates.Count == 1;
+            }
+
+            var group = JidNormalizedUser(groupJid);
+            var comments = (options.CommentMessages ?? []).Where(msg =>
+                !string.IsNullOrEmpty(msg.Key?.Id)
+                && !string.IsNullOrEmpty(msg.Key.RemoteJid)
+                && JidNormalizedUser(msg.Key.RemoteJid) == group
+                && !GroupHistoryUtil.IsExpiredDisappearingMessage(msg, selectionNow)
+                && HasBundledParent(msg.CommentMetadata?.CommentParentKey)).ToList();
+            // like the other inputs, the theme must belong to this group
+            var theme = options.ThemeMessage is { } candidate
+                && !string.IsNullOrEmpty(candidate.Key?.RemoteJid)
+                && JidNormalizedUser(candidate.Key.RemoteJid) == group
+                && !GroupHistoryUtil.IsExpiredDisappearingMessage(candidate, selectionNow)
+                    ? candidate
+                    : null;
+            var pollLists = GroupHistoryUtil.BuildPollAddOptionLists(selected, options.PollAddOptionMessages ?? [], selectionNow);
+            // receivers stop decoding past this many records, so a larger bundle would import nothing
+            var recordCount = selected.Count + pins.Count + comments.Count + (theme != null ? 1 : 0) + pollLists.Sum(list => 1 + list.Messages.Count);
+            if (recordCount > GroupHistoryUtil.GroupHistoryMaxRecords)
+            {
+                throw new Boom("group history bundle has too many records", new BoomData(413));
+            }
+
+            var encodedHistory = GroupHistoryUtil.EncodeGroupHistory(new GroupHistory
+            {
+                Messages = selected.Select(GroupHistoryUtil.ToGroupHistoryWebMessageInfo).ToList(),
+                OutOfWindowPinnedMessages = pins.Count > 0 ? pins.Select(GroupHistoryUtil.ToGroupHistoryWebMessageInfo).ToList() : null,
+                CommentMessages = comments.Count > 0 ? comments.Select(GroupHistoryUtil.ToGroupHistoryWebMessageInfo).ToList() : null,
+                ThemeMessage = theme != null ? GroupHistoryUtil.ToGroupHistoryWebMessageInfo(theme) : null,
+                UncountedAssociatedMessageLists = pollLists.Count > 0 ? pollLists : null,
+            });
+            // receivers refuse bundles past these limits, so an oversized one is not uploaded at all
+            if (encodedHistory.Length > GroupHistoryUtil.GroupHistoryMaxInflatedBytes)
+            {
+                throw new Boom("group history bundle is too large", new BoomData(413));
+            }
+
+            var plaintext = GroupHistoryUtil.CompressGroupHistory(encodedHistory);
+            // AES-CBC padding adds up to 16 bytes and the MAC 10
+            if (plaintext.Length + 26 > GroupHistoryUtil.GroupHistoryMaxDownloadBytes)
+            {
+                throw new Boom("group history bundle is too large", new BoomData(413));
+            }
+
+            await using var encrypted = await MediaMessageUtil.EncryptedStreamAsync(new MemoryStream(plaintext), "group-history").ConfigureAwait(false);
+            // a message whose timer ran out while the bundle was built must not be uploaded
+            var uploadNow = SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds();
+            var bundledRecords = selected.Concat(pins).Concat(comments).Concat(theme != null ? [theme] : []).Concat(pollLists.SelectMany(list => list.Messages));
+            if (bundledRecords.Any(msg => GroupHistoryUtil.IsExpiredDisappearingMessage(msg, uploadNow)))
+            {
+                throw new Boom("a bundled message expired while the bundle was built", new BoomData(409));
+            }
+
+            var uploaded = await WaUploadToServer(encrypted.EncWriteStream, new MediaUploadOptions
+            {
+                MediaType = "group-history",
+                FileEncSha256B64 = Convert.ToBase64String(encrypted.FileEncSha256),
+                TimeOutMs = options.MediaUploadTimeoutMs,
+            }).ConfigureAwait(false);
+
+            // the bundle has no field for a full URL, so an upload without a direct path cannot be downloaded
+            if (string.IsNullOrEmpty(uploaded?.DirectPath))
+            {
+                throw new Boom("group history upload returned no direct path", new BoomData(502));
+            }
+
+            var metadata = new Message.Types.MessageHistoryMetadata
+            {
+                // the timestamp of the oldest bundled message
+                OldestMessageTimestampInWindow = (long)selected[^1].MessageTimestamp,
+                MessageCount = selected.Count,
+            };
+            metadata.HistoryReceivers.AddRange(historyReceivers);
+
+            var userJid = Creds.Me.ID;
+            var bundleSecret = RandomNumberGenerator.GetBytes(32);
+            var reportingNode = GroupHistoryUtil.BuildGroupHistoryReportingNode(
+                GroupHistoryUtil.GenerateGroupHistoryReportingTokens(encodedHistory, bundleSecret, JidNormalizedUser(string.IsNullOrEmpty(Creds.Me.LID) ? userJid : Creds.Me.LID), groupJid));
+            var bundle = GenerateWAMessageFromContent(groupJid, new Message
+            {
+                MessageHistoryBundle = new Message.Types.MessageHistoryBundle
+                {
+                    Mimetype = GroupHistoryUtil.GroupHistoryMimetype,
+                    FileSha256 = Google.Protobuf.ByteString.CopyFrom(encrypted.FileSha256),
+                    FileEncSha256 = Google.Protobuf.ByteString.CopyFrom(encrypted.FileEncSha256),
+                    MediaKey = Google.Protobuf.ByteString.CopyFrom(encrypted.MediaKey),
+                    DirectPath = uploaded.DirectPath,
+                    MediaKeyTimestamp = SocketConfig.TimeProvider.GetUtcNow().ToUnixTimeSeconds(),
+                    MessageHistoryMetadata = metadata,
+                },
+                MessageContextInfo = new MessageContextInfo { MessageSecret = Google.Protobuf.ByteString.CopyFrom(bundleSecret) },
+            }, new MessageGenerationOptions(null) { UserJid = userJid });
+
+            var sendNotice = options.SendNotice;
+            // WAWebSendHistoryBundleAction: the notice only follows an acknowledged bundle, so the send waits for this stanza's own ack (an error ack
+            // rejects) before the notice goes out
+            await RelayMessageInternal(groupJid, bundle.Message, new MessageRelayOptions
+            {
+                MessageID = bundle.Key.Id,
+                GroupDirectReceivers = historyReceivers,
+                AdditionalNodes = reportingNode != null ? [reportingNode] : null,
+                AwaitServerAck = sendNotice,
+            }).ConfigureAwait(false);
+            if (sendNotice)
+            {
+                // RelayMessageInternal returned after the server acked the bundle
+                bundle.Status = WebMessageInfo.Types.Status.ServerAck;
+            }
+
+            if (SocketConfig.EmitOwnEvents)
+            {
+                await UpsertMessage(bundle, MessageEventType.Append).ConfigureAwait(false);
+            }
+
+            var result = new SendGroupHistoryResult { Bundle = bundle, SharedMessageKeys = selected.Select(msg => msg.Key).ToList() };
+            if (!sendNotice)
+            {
+                return result;
+            }
+
+            var notice = GenerateWAMessageFromContent(groupJid, new Message { MessageHistoryNotice = new Message.Types.MessageHistoryNotice { MessageHistoryMetadata = metadata } },
+                new MessageGenerationOptions(null) { UserJid = userJid });
+            try
+            {
+                // the notice is a sender-key group send, so it takes the group relay lock like any other
+                await RelayMessage(groupJid, notice.Message, new MessageRelayOptions { MessageID = notice.Key.Id }).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // the bundle is already delivered; report the notice failure without losing the result
+                Logger.Warn(new { ex.Message, group = groupJid, bundle = bundle.Key.Id }, "failed to send the group history notice");
+                result.NoticeError = ex;
+                return result;
+            }
+
+            if (SocketConfig.EmitOwnEvents)
+            {
+                await UpsertMessage(notice, MessageEventType.Append).ConfigureAwait(false);
+            }
+
+            result.Notice = notice;
             return result;
         }
 
