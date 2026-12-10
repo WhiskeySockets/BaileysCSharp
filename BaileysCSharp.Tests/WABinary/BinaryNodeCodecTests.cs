@@ -157,7 +157,7 @@ namespace BaileysCSharp.Tests.WABinary
             Assert.That(Encode(Node("iq", new() { ["id"] = "DEADBEEF" })),
                 Is.EqualTo(Hex("00 f8 03 19 08 fb 04 de ad be ef")));
             Assert.That(Encode(Node("iq", new() { ["id"] = "deadbeef" })),
-                Is.EqualTo(Hex("00 f8 03 19 08 fb 04 de ad be ef")), "lower case hex packs identically");
+                Is.EqualTo(Hex("00 f8 03 19 08 fc 08 64 65 61 64 62 65 65 66")), "upstream isHex only knows A-F: lower case is written raw, unchanged");
             Assert.That(Encode(Node("iq", new() { ["id"] = "ABC" })),
                 Is.EqualTo(Hex("00 f8 03 19 08 fb 82 ab cf")));
         }
@@ -288,10 +288,10 @@ namespace BaileysCSharp.Tests.WABinary
         }
 
         [Test]
-        public void RoundTrip_LowerCaseHex_DecodesAsUpperCase()
+        public void RoundTrip_LowerCaseHex_IsKeptAsWritten()
         {
-            // Same lossy behaviour as Baileys (unpackHex yields upper case).
-            Assert.That(RoundTrip(Node("iq", new() { ["id"] = "cafebabe" })).attrs["id"], Is.EqualTo("CAFEBABE"));
+            // Baileys v7 encode.ts isHex only accepts A-F, so lower case is not packed (the hex decoder would return upper case).
+            Assert.That(RoundTrip(Node("iq", new() { ["id"] = "cafebabe" })).attrs["id"], Is.EqualTo("cafebabe"));
         }
 
         [TestCase(0)]

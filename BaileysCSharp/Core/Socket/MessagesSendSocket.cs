@@ -1299,6 +1299,7 @@ namespace BaileysCSharp.Core.Socket
                 tag = "message",
                 attrs = {
                         {"id", options.MessageID  },
+                        {"to", destinationJid },
                         {"type", MessageStanzaUtil.GetMessageType(message) }
                 }
             };

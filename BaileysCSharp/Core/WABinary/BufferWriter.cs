@@ -261,7 +261,7 @@ namespace BaileysCSharp.Core.WABinary
         }
         private bool IsNibble(string str)
         {
-            if (str.Length > TAGS.PACKED_MAX)
+            if (string.IsNullOrEmpty(str) || str.Length > TAGS.PACKED_MAX)
             {
                 return false;
             }
@@ -281,9 +281,11 @@ namespace BaileysCSharp.Core.WABinary
         }
 
 
+        // Baileys v7 isHex only accepts upper case A-F: a lower case string is written raw so the server gets it unchanged
+        // (the hex decoder returns upper case, so packing 'abc' would turn it into 'ABC').
         private bool IsHex(string str)
         {
-            if (str.Length > TAGS.PACKED_MAX)
+            if (string.IsNullOrEmpty(str) || str.Length > TAGS.PACKED_MAX)
             {
                 return false;
             }
@@ -292,7 +294,7 @@ namespace BaileysCSharp.Core.WABinary
             {
                 var @char = str[i];
                 var isInNibbleRange = @char >= '0' && @char <= '9';
-                if (!isInNibbleRange && !(@char >= 'A' && @char <= 'F') && !(@char >= 'a' && @char <= 'f'))
+                if (!isInNibbleRange && !(@char >= 'A' && @char <= 'F'))
                 {
                     return false;
                 }
@@ -305,6 +307,13 @@ namespace BaileysCSharp.Core.WABinary
         {
             if (str == null)
             {
+                PushByte(TAGS.LIST_EMPTY);
+                return;
+            }
+
+            if (str.Length == 0)
+            {
+                WriteStringRaw(str);
                 return;
             }
 
