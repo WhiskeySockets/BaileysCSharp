@@ -721,36 +721,6 @@ namespace BaileysCSharp.Tests.Socket
         // ================================================================ business: catalog / collections / orders
 
         [Test]
-        public void GetCatalog_NodeShape_DefaultLimitAndCursor()
-        {
-            var iq = BusinessSocket.BuildGetCatalogNode("27111@s.whatsapp.net", null, null);
-            AssertIq(iq, "@s.whatsapp.net", "get", "w:biz:catalog");
-            var catalog = Child(iq, "product_catalog");
-            Assert.That(catalog.attrs, Is.EquivalentTo(A(("jid", "27111@s.whatsapp.net"), ("allow_shop_source", "true"))));
-            Assert.That(Children(catalog).Select(c => (c.tag, Str(c.content))), Is.EqualTo(new[] { ("limit", "10"), ("width", "100"), ("height", "100") }));
-            Assert.That(Children(catalog).All(c => c.content is byte[]), Is.True, "limit/width/height are buffers");
-        }
-
-        [Test]
-        public void GetCatalog_NodeShape_WithLimitAndCursor()
-        {
-            var catalog = Child(BusinessSocket.BuildGetCatalogNode("27111@s.whatsapp.net", 25, "CURSOR"), "product_catalog");
-            Assert.That(Children(catalog).Select(c => (c.tag, Str(c.content))), Is.EqualTo(new[] { ("limit", "25"), ("width", "100"), ("height", "100"), ("after", "CURSOR") }));
-            Assert.That(Child(catalog, "after").content, Is.TypeOf<string>(), "the cursor is a string, like Baileys");
-        }
-
-        [Test]
-        public void GetCollections_NodeShape()
-        {
-            var iq = BusinessSocket.BuildGetCollectionsNode("27111@s.whatsapp.net", 51);
-            Assert.That(iq.attrs, Is.EquivalentTo(A(("to", "@s.whatsapp.net"), ("type", "get"), ("xmlns", "w:biz:catalog"), ("smax_id", "35"))));
-            var collections = Child(iq, "collections");
-            Assert.That(collections.attrs, Is.EquivalentTo(A(("biz_jid", "27111@s.whatsapp.net"))));
-            Assert.That(Children(collections).Select(c => (c.tag, Str(c.content))),
-                Is.EqualTo(new[] { ("collection_limit", "51"), ("item_limit", "51"), ("width", "100"), ("height", "100") }));
-        }
-
-        [Test]
         public void GetOrderDetails_NodeShape()
         {
             var iq = BusinessSocket.BuildGetOrderDetailsNode("ORDER1", "TOKENB64");

@@ -61,7 +61,7 @@ namespace BaileysCSharp.Tests.Socket
         {
             var c = new SocketConfig();
 
-            Assert.That(c.Version, Is.EqualTo(new uint[] { 2, 3000, 1057620564 }));
+            Assert.That(c.Version, Is.EqualTo(new uint[] { 2, 3000, 1058448691 }));
             Assert.That(c.WaWebSocketUrl, Is.EqualTo("wss://web.whatsapp.com/ws/chat"));
             Assert.That(c.ConnectTimeoutMs, Is.EqualTo(20_000));
             Assert.That(c.KeepAliveIntervalMs, Is.EqualTo(30_000));

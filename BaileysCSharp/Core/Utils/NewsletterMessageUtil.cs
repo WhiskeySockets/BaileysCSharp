@@ -129,6 +129,10 @@ namespace BaileysCSharp.Core.Utils
                 var length = (ulong)source.Length;
                 source.Position = 0;
 
+                // what the receiving client needs to render the media and the caller left out
+                var metadata = await ReadMediaMetadataAsync(content, source, logger).ConfigureAwait(false);
+                source.Position = 0;
+
                 // channel media is sent unencrypted, so the uploaded file is the original
                 var uploaded = await upload(source, new MediaUploadOptions
                 {
@@ -138,7 +142,7 @@ namespace BaileysCSharp.Core.Utils
                     Newsletter = true,
                 }).ConfigureAwait(false);
 
-                return Build(content, uploaded, sha, length);
+                return Build(content, uploaded, sha, length, metadata);
             }
             finally
             {
@@ -149,8 +153,63 @@ namespace BaileysCSharp.Core.Utils
             }
         }
 
-        private static Message Build(NewsletterMediaMessage content, MediaUploadResult uploaded, byte[] sha, ulong length)
+        /// <summary>The values <see cref="ReadMediaMetadataAsync"/> filled in for what the caller left out.</summary>
+        private readonly record struct MediaMetadata(uint? Seconds, uint? Width, uint? Height, bool? IsAnimated);
+
+        /// <summary>
+        /// Baileys <c>addMediaMetadata</c> for a channel upload: the duration of audio, the duration and size of a video or gif (#3083, from the
+        /// MP4 header) and whether a sticker is animated (#3085). Values the caller set win; a failure only logs, the send goes on.
+        /// </summary>
+        private static async Task<MediaMetadata> ReadMediaMetadataAsync(NewsletterMediaMessage content, Stream source, ILogger? logger)
         {
+            var metadata = new MediaMetadata(content.Seconds, content.Width, content.Height, content.IsAnimated);
+            try
+            {
+                switch (content.Kind)
+                {
+                    case NewsletterMediaKind.Audio or NewsletterMediaKind.Ptt when content.Seconds == null:
+                        if (await MediaMessageUtil.GetAudioDuration(AudioDurationUtil.StreamSource(source)).ConfigureAwait(false) is { } duration)
+                        {
+                            metadata = metadata with { Seconds = (uint)duration };
+                        }
+                        break;
+                    case NewsletterMediaKind.Video or NewsletterMediaKind.Gif when content.Seconds == null || content.Width == null || content.Height == null:
+                        if (await MediaMessageUtil.GetVideoMetadata(AudioDurationUtil.StreamSource(source)).ConfigureAwait(false) is { } video)
+                        {
+                            metadata = metadata with { Seconds = content.Seconds ?? video.Seconds };
+                            // the caller's dimensions stay together rather than mixing with the file's
+                            if (content.Width == null && content.Height == null)
+                            {
+                                metadata = metadata with { Width = video.Width, Height = video.Height };
+                            }
+                        }
+                        break;
+                    case NewsletterMediaKind.Sticker when content.IsAnimated == null:
+                        var header = new byte[21];
+                        source.Position = 0;
+                        var read = 0;
+                        while (read < header.Length)
+                        {
+                            var n = await source.ReadAsync(header.AsMemory(read)).ConfigureAwait(false);
+                            if (n == 0) break;
+                            read += n;
+                        }
+                        metadata = metadata with { IsAnimated = MediaMessageUtil.IsAnimatedWebp(header.AsSpan(0, read)) };
+                        break;
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.Warn(new { ex.Message }, "failed to obtain extra info");
+            }
+
+            return metadata;
+        }
+
+        private static Message Build(NewsletterMediaMessage content, MediaUploadResult uploaded, byte[] sha, ulong length, MediaMetadata metadata)
+        {
+            // channel previews load the server-generated thumbnail of an image or video (WAWebGenerateImageMessageProto, #3069)
+            var serverThumb = uploaded.ThumbnailInfo is { ThumbnailDirectPath.Length: > 0, ThumbnailSha256.Length: > 0 } info ? info : null;
             var mimetype = string.IsNullOrEmpty(content.Mimetype) ? DefaultMimetype(content.Kind) : content.Mimetype;
             var fileSha = ByteString.CopyFrom(sha);
             var thumbnail = content.JpegThumbnail is { Length: > 0 } ? ByteString.CopyFrom(content.JpegThumbnail) : null;
@@ -163,6 +222,11 @@ namespace BaileysCSharp.Core.Utils
                     if (!string.IsNullOrEmpty(content.Caption)) image.Caption = content.Caption;
                     if (content.Width is { } w) image.Width = w;
                     if (content.Height is { } h) image.Height = h;
+                    if (serverThumb != null)
+                    {
+                        image.ThumbnailDirectPath = serverThumb.ThumbnailDirectPath;
+                        image.ThumbnailSha256 = ByteString.FromBase64(serverThumb.ThumbnailSha256);
+                    }
                     if (thumbnail != null) image.JpegThumbnail = thumbnail;
                     if (content.ContextInfo != null) image.ContextInfo = content.ContextInfo;
                     m.ImageMessage = image;
@@ -172,9 +236,14 @@ namespace BaileysCSharp.Core.Utils
                     var video = new Message.Types.VideoMessage { Url = uploaded.Url ?? "", DirectPath = uploaded.DirectPath ?? "", FileSha256 = fileSha, FileLength = length, Mimetype = mimetype };
                     if (content.Kind == NewsletterMediaKind.Gif) video.GifPlayback = true;
                     if (!string.IsNullOrEmpty(content.Caption)) video.Caption = content.Caption;
-                    if (content.Seconds is { } secs) video.Seconds = secs;
-                    if (content.Width is { } vw) video.Width = vw;
-                    if (content.Height is { } vh) video.Height = vh;
+                    if (metadata.Seconds is { } secs) video.Seconds = secs;
+                    if (metadata.Width is { } vw) video.Width = vw;
+                    if (metadata.Height is { } vh) video.Height = vh;
+                    if (serverThumb != null && content.Kind == NewsletterMediaKind.Video)
+                    {
+                        video.ThumbnailDirectPath = serverThumb.ThumbnailDirectPath;
+                        video.ThumbnailSha256 = ByteString.FromBase64(serverThumb.ThumbnailSha256);
+                    }
                     if (thumbnail != null) video.JpegThumbnail = thumbnail;
                     if (content.ContextInfo != null) video.ContextInfo = content.ContextInfo;
                     // Baileys: obj.ptvMessage = obj.videoMessage
@@ -184,7 +253,7 @@ namespace BaileysCSharp.Core.Utils
                 case NewsletterMediaKind.Audio or NewsletterMediaKind.Ptt:
                     var audio = new Message.Types.AudioMessage { Url = uploaded.Url ?? "", DirectPath = uploaded.DirectPath ?? "", FileSha256 = fileSha, FileLength = length, Mimetype = mimetype };
                     if (content.Kind == NewsletterMediaKind.Ptt) audio.Ptt = true;
-                    if (content.Seconds is { } s) audio.Seconds = s;
+                    if (metadata.Seconds is { } s) audio.Seconds = s;
                     if (content.ContextInfo != null) audio.ContextInfo = content.ContextInfo;
                     m.AudioMessage = audio;
                     payload = audio;
@@ -193,6 +262,7 @@ namespace BaileysCSharp.Core.Utils
                     var sticker = new Message.Types.StickerMessage { Url = uploaded.Url ?? "", DirectPath = uploaded.DirectPath ?? "", FileSha256 = fileSha, FileLength = length, Mimetype = mimetype, StickerSentTs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() };
                     if (content.Width is { } sw) sticker.Width = sw;
                     if (content.Height is { } sh) sticker.Height = sh;
+                    if (metadata.IsAnimated is { } animated) sticker.IsAnimated = animated;
                     if (content.ContextInfo != null) sticker.ContextInfo = content.ContextInfo;
                     m.StickerMessage = sticker;
                     payload = sticker;
@@ -238,7 +308,7 @@ namespace BaileysCSharp.Core.Utils
         };
 
         private static Message.Types.PollCreationMessage? PollCreation(Message m)
-            => m.PollCreationMessage ?? m.PollCreationMessageV2 ?? m.PollCreationMessageV3 ?? m.PollCreationMessageV5;
+            => m.PollCreationMessage ?? m.PollCreationMessageV2 ?? m.PollCreationMessageV3 ?? m.PollCreationMessageV5 ?? m.PollCreationMessageV6;
 
         private static bool IsPollResult(Message m) => m.PollResultSnapshotMessage != null || m.PollResultSnapshotMessageV3 != null;
 

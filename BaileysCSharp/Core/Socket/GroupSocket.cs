@@ -246,7 +246,7 @@ namespace BaileysCSharp.Core.Socket
         //groupParticipantsUpdate
 
 
-        public async Task GroupParticipantsUpdate(string jid, string[] participants, ParticipantAction action)
+        public async Task<List<GroupParticipantResult>> GroupParticipantsUpdate(string jid, string[] participants, ParticipantAction action)
         {
             var result = await GroupQuery(jid, "set", [new BinaryNode()
             {
@@ -263,9 +263,23 @@ namespace BaileysCSharp.Core.Socket
                         ).ToArray()
             }]);
 
-            var node = GetBinaryNodeChild(result, action.ToString().ToLower());
-            var participantsAffected = GetBinaryNodeChildren(node, "participant");
+            return ParseGroupParticipantsUpdate(result, action);
+        }
 
+        /// <summary>
+        /// The result of <see cref="GroupParticipantsUpdate"/>. In LID groups <c>jid</c> is the participant's LID; the PN comes in
+        /// <c>phone_number</c> on every add/remove/promote/demote result.
+        /// </summary>
+        internal static List<GroupParticipantResult> ParseGroupParticipantsUpdate(BinaryNode result, ParticipantAction action)
+        {
+            var node = GetBinaryNodeChild(result, action.ToString().ToLower());
+            return GetBinaryNodeChildren(node, "participant").Select(p => new GroupParticipantResult
+            {
+                Status = !string.IsNullOrEmpty(p.getattr("error")) ? p.getattr("error")! : "200",
+                Jid = p.getattr("jid"),
+                PhoneNumber = !string.IsNullOrEmpty(p.getattr("phone_number")) ? p.getattr("phone_number") : null,
+                Content = p,
+            }).ToList();
         }
         //groupUpdateDescription
         public async Task GroupUpdateDescription(string jid, string description)

@@ -69,7 +69,22 @@ namespace BaileysCSharp.Core.Utils
 
         public static async Task ParseAndInjectE2ESessions(BinaryNode node, SignalRepository repository)
         {
-            var nodes = GetBinaryNodeChildren(GetBinaryNodeChild(node, "list"), "user");
+            // a <user> can carry its own <error> (e.g. a removed companion device). As WAWebFetchPrekeysJob and WAWebManageE2ESessionsJob do,
+            // the other users' bundles are still injected before the first error is thrown (#3089)
+            var nodes = new List<BinaryNode>();
+            Exception? firstError = null;
+            foreach (var user in GetBinaryNodeChildren(GetBinaryNodeChild(node, "list"), "user"))
+            {
+                try
+                {
+                    AssertNodeErrorFree(user);
+                    nodes.Add(user);
+                }
+                catch (Exception ex)
+                {
+                    firstError ??= ex;
+                }
+            }
 
             foreach (var item in nodes)
             {
@@ -88,6 +103,10 @@ namespace BaileysCSharp.Core.Utils
                 }).ConfigureAwait(false);
             }
 
+            if (firstError != null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(firstError).Throw();
+            }
         }
 
         /// <summary>

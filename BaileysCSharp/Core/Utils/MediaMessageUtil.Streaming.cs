@@ -514,7 +514,9 @@ namespace BaileysCSharp.Core.Utils
             {
                 socketConfig.Logger.Debug($"uploading to {host.HostName}");
                 var auth = EncodeURIComponent(uploadInfo.Auth ?? "");
-                var url = $"https://{host.HostName}{ResolveUploadPath(options.MediaType, options.Newsletter)}/{fileEncSha256B64}?auth={auth}&token={fileEncSha256B64}";
+                // WA Web only asks the server to generate thumbnails for channel images and videos (WAWebMediaGatingUtils), not for gifs or PTVs (#3069)
+                var serverThumb = options.Newsletter && options.MediaType is "image" or "video" ? "&server_thumb_gen=1" : "";
+                var url = $"https://{host.HostName}{ResolveUploadPath(options.MediaType, options.Newsletter)}/{fileEncSha256B64}?auth={auth}&token={fileEncSha256B64}{serverThumb}";
 
                 try
                 {

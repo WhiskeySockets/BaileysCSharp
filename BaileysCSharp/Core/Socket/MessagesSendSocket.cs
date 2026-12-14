@@ -381,6 +381,40 @@ namespace BaileysCSharp.Core.Socket
         }
 
 
+        /// <summary>
+        /// Fetches the missing sessions before a fan-out without failing the send when WhatsApp refuses the keys of some devices (a removed
+        /// companion still in the device cache gets an <c>error</c> in its <c>user</c>; #3089). Like WAWebSendMsgCreateFanoutStanza, which logs a failed
+        /// ensureE2ESessions and goes on, devices left without a session fail to encrypt and are dropped from the fan-out. Returns the fetch error,
+        /// so a send that then reaches no device fails with it.
+        /// </summary>
+        private async Task<Exception?> AssertSessionsForSend(List<string> jids)
+        {
+            try
+            {
+                await AssertSessions(jids, false).ConfigureAwait(false);
+                return null;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Logger.Warn(new { ex.Message, count = jids.Count }, "could not fetch every session, sending to the devices that have one");
+                return ex;
+            }
+        }
+
+        /// <summary>Runs a fan-out encryption; when it fails after a session fetch error, the fetch error is the more telling cause.</summary>
+        private static async Task<T> EncryptOrThrowSessionError<T>(Exception? sessionError, Func<Task<T>> encrypt)
+        {
+            try
+            {
+                return await encrypt().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (sessionError != null && ex is not OperationCanceledException)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(sessionError).Throw();
+                throw;
+            }
+        }
+
         protected virtual async Task<MediaUploadResult> WaUploadToServer(Stream stream, MediaUploadOptions options)
         {
             return await MediaMessageUtil.GetWAUploadToServer(SocketConfig, stream, options, RefreshMediaConn);
@@ -971,25 +1005,18 @@ namespace BaileysCSharp.Core.Socket
             {
                 // when the retry request is not for a group
                 // only send to the specific device that asked for a retry
-                // otherwise the message is sent out to every device that should be a recipient
+                // otherwise the message is sent out to every device that should be a recipient.
+                // The requester is not added to the fan-out: the retry block below builds its single <enc>, and encrypting
+                // twice makes the server reject the stanza with 479 (#3082)
                 if (!isGroup && !isStatus)
                 {
                     additionalAttributes["device_fanout"] = "false";
                 }
 
-                var participantJidDecoded = JidDecode(options.Participant.Jid);
-                devices.Add(new DeviceWithJid()
-                {
-                    Device = participantJidDecoded.Device,
-                    User = participantJidDecoded.User,
-                    Server = participantJidDecoded.Server,
-                    Jid = options.Participant.Jid,
-                });
             }
 
             // the attributes every <enc> of this send carries (mediatype, native_flow_name, decrypt-fail)
-            // the image of a poll option and an HD copy are wrapped children: their media type is the child's
-            var mediaType = MessageStanzaUtil.GetMediaType(MessageStanzaUtil.MediaTypeContent(message));
+            var mediaType = MessageStanzaUtil.GetEncMediaType(message);
             var associationType = message.MessageContextInfo?.MessageAssociation is { HasAssociationType: true } association ? association.AssociationType : (MessageAssociation.Types.AssociationType?)null;
             // a post waits for no ack, but a child that names it as its parent does (an edit has its own ack)
             var trackParentAck = !isRetryResend && !additionalAttributes.ContainsKey("edit");
@@ -1132,9 +1159,28 @@ namespace BaileysCSharp.Core.Socket
                                 }
                             };
 
-                            await AssertSessions(senderKeyJids, false);
+                            var sessionError = await AssertSessionsForSend(senderKeyJids);
+                            var anyDeviceHasKey = devices.Any(d => senderKeyMap.TryGetValue(DeviceJid(d, isLid), out var held) && held);
 
-                            var result = await CreateParticipantNodesAsync(senderKeyJids.ToArray(), senderKeyMsg, encAttrs);
+                            // devices that got no sender key stay out of sender-key-memory, so a later send keys them
+                            ParticipantNode result;
+                            try
+                            {
+                                result = await CreateParticipantNodesAsync(senderKeyJids.ToArray(), senderKeyMsg, encAttrs);
+                            }
+                            catch (Exception ex) when (ex is not OperationCanceledException)
+                            {
+                                // with no device able to decrypt the skmsg, the send has failed
+                                if (!anyDeviceHasKey)
+                                {
+                                    if (sessionError != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(sessionError).Throw();
+                                    throw;
+                                }
+
+                                Logger.Warn(new { ex.Message, count = senderKeyJids.Count }, "could not send the sender key to any new device");
+                                result = new ParticipantNode { Nodes = [] };
+                            }
+
                             shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || result.ShouldIncludeDeviceIdentity;
 
                             participants.AddRange(result.Nodes);
@@ -1209,11 +1255,11 @@ namespace BaileysCSharp.Core.Socket
 
                         reportingMessage = SocketConfig.PatchMessageBeforeSending(message, [jid]);
 
-                        await AssertSessions(allJids, false);
+                        var sessionError = await AssertSessionsForSend(allJids);
 
                         // own devices get the device sent message, also when one is classified with the others
-                        var meNode = await CreateParticipantNodesAsync(meJids.ToArray(), meMsg, encAttrs);
-                        var otherNode = await CreateParticipantNodesAsync(otherJids.ToArray(), message, encAttrs, meMsg);
+                        var meNode = await EncryptOrThrowSessionError(sessionError, () => CreateParticipantNodesAsync(meJids.ToArray(), meMsg, encAttrs));
+                        var otherNode = await EncryptOrThrowSessionError(sessionError, () => CreateParticipantNodesAsync(otherJids.ToArray(), message, encAttrs, meMsg));
 
                         participants.AddRange(meNode.Nodes);
                         participants.AddRange(otherNode.Nodes);
@@ -1265,6 +1311,9 @@ namespace BaileysCSharp.Core.Socket
                             DeviceSentMessage = new Message.Types.DeviceSentMessage { DestinationJid = destinationJid, Message = messageToSend }
                         })
                         : EncodeWAMessage(messageToSend);
+
+                    // WAWebHandleRetryRequest ensures the requester's session before resending
+                    await AssertSessions([participantJid], false);
 
                     var enc = await Repository.EncryptMessageAsync(participantJid, encodedMessageToSend);
                     Logger.Debug(new { jid = participantJid, type = enc.Type, address = new ProtocolAddress(participantJid).ToString(), isMe, count = options.Participant.Count }, "retry enc node");
@@ -1754,9 +1803,9 @@ namespace BaileysCSharp.Core.Socket
                 }
             }
 
-            await AssertSessions([.. meRecipients, .. otherRecipients], false).ConfigureAwait(false);
-            var meResult = await CreateParticipantNodesAsync(meRecipients.ToArray(), meMsg, encAttrs).ConfigureAwait(false);
-            var otherResult = await CreateParticipantNodesAsync(otherRecipients.ToArray(), message, encAttrs).ConfigureAwait(false);
+            var sessionError = await AssertSessionsForSend([.. meRecipients, .. otherRecipients]).ConfigureAwait(false);
+            var meResult = await EncryptOrThrowSessionError(sessionError, () => CreateParticipantNodesAsync(meRecipients.ToArray(), meMsg, encAttrs)).ConfigureAwait(false);
+            var otherResult = await EncryptOrThrowSessionError(sessionError, () => CreateParticipantNodesAsync(otherRecipients.ToArray(), message, encAttrs)).ConfigureAwait(false);
 
             // every receiver needs at least one device node, or the bundle would name a receiver it never reached
             var deliveredUsers = otherResult.Nodes.Select(node => JidDecode(node.attrs["jid"])?.User).ToHashSet();

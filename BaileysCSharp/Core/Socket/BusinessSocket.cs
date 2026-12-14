@@ -106,48 +106,6 @@ namespace BaileysCSharp.Core.Socket
 
         private static BinaryNode Text(string tag, string value) => new() { tag = tag, content = Encoding.UTF8.GetBytes(value) };
 
-        /// <summary>Baileys <c>getCatalog</c>; <paramref name="jid"/> is already normalized.</summary>
-        internal static BinaryNode BuildGetCatalogNode(string jid, int? limit, string? cursor)
-        {
-            var queryParamNodes = new List<BinaryNode>
-            {
-                Text("limit", ((limit is > 0 ? limit.Value : 10)).ToString()),
-                Text("width", "100"),
-                Text("height", "100"),
-            };
-
-            if (!string.IsNullOrEmpty(cursor))
-            {
-                queryParamNodes.Add(new BinaryNode { tag = "after", content = cursor });
-            }
-
-            return BizIq("get", "w:biz:catalog", new BinaryNode
-            {
-                tag = "product_catalog",
-                attrs = { ["jid"] = jid, ["allow_shop_source"] = "true" },
-                content = queryParamNodes.ToArray(),
-            });
-        }
-
-        /// <summary>Baileys <c>getCollections</c>; <paramref name="jid"/> is already normalized.</summary>
-        internal static BinaryNode BuildGetCollectionsNode(string jid, int limit)
-        {
-            var node = BizIq("get", "w:biz:catalog", new BinaryNode
-            {
-                tag = "collections",
-                attrs = { ["biz_jid"] = jid },
-                content = new[]
-                {
-                    Text("collection_limit", limit.ToString()),
-                    Text("item_limit", limit.ToString()),
-                    Text("width", "100"),
-                    Text("height", "100"),
-                },
-            });
-            node.attrs["smax_id"] = "35";
-            return node;
-        }
-
         /// <summary>Baileys <c>getOrderDetails</c>.</summary>
         internal static BinaryNode BuildGetOrderDetailsNode(string orderId, string tokenBase64)
         {
@@ -192,10 +150,50 @@ namespace BaileysCSharp.Core.Socket
 
         // ---------------------------------------------------------------- operations
 
-        private string NormalizedOwnOrJid(string? jid)
+        /// <summary>The catalog owner as WA Web addresses it (WAWebGetFormattedCatalogJid): the LID when known.</summary>
+        private string CatalogJid(string? jid)
         {
-            jid = !string.IsNullOrEmpty(jid) ? jid : Creds?.Me?.ID;
+            jid = !string.IsNullOrEmpty(jid) ? jid : !string.IsNullOrEmpty(Creds?.Me?.LID) ? Creds.Me.LID : Creds?.Me?.ID;
             return JidUtils.JidNormalizedUser(jid);
+        }
+
+        /// <summary>The MEX variables of <see cref="GetCatalog"/> (WAWebQueryCatalogQuery).</summary>
+        internal static Dictionary<string, object?> BuildGetCatalogVariables(string jid, int? limit, string? cursor)
+        {
+            var catalog = new Dictionary<string, object?>
+            {
+                ["jid"] = jid,
+                ["allow_shop_source"] = "ALLOWSHOPSOURCE_TRUE",
+                ["width"] = "100",
+                ["height"] = "100",
+                ["limit"] = (limit is > 0 ? limit.Value : 10).ToString(System.Globalization.CultureInfo.InvariantCulture),
+            };
+            if (!string.IsNullOrEmpty(cursor))
+            {
+                catalog["after"] = cursor;
+            }
+
+            return new Dictionary<string, object?> { ["request"] = new Dictionary<string, object?> { ["product_catalog"] = catalog } };
+        }
+
+        /// <summary>The MEX variables of <see cref="GetCollections"/> (WAWebQueryProductCollectionsQuery).</summary>
+        internal static Dictionary<string, object?> BuildGetCollectionsVariables(string jid, int limit)
+        {
+            var count = limit.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            return new Dictionary<string, object?>
+            {
+                ["request"] = new Dictionary<string, object?>
+                {
+                    ["collections"] = new Dictionary<string, object?>
+                    {
+                        ["biz_jid"] = jid,
+                        ["collection_limit"] = count,
+                        ["item_limit"] = count,
+                        ["width"] = "100",
+                        ["height"] = "100",
+                    },
+                },
+            };
         }
 
         /// <summary>Baileys <c>updateBussinesProfile</c>: sends the changed profile fields and returns the server result.</summary>
@@ -238,19 +236,26 @@ namespace BaileysCSharp.Core.Socket
             return await Query(BuildRemoveCoverPhotoNode(id)).ConfigureAwait(false);
         }
 
-        /// <summary>Baileys <c>getCatalog</c> (own catalog when no jid is given).</summary>
+        /// <summary>
+        /// Baileys <c>getCatalog</c> (own catalog when no jid is given): the GraphQL query WA Web uses (WAWebQueryCatalogQuery).
+        /// The server no longer answers the old <c>w:biz:catalog</c> IQ, so it timed out (#3081).
+        /// </summary>
         public async Task<CatalogResult> GetCatalog(GetCatalogOptions? options = null)
         {
             options ??= new GetCatalogOptions();
-            var result = await Query(BuildGetCatalogNode(NormalizedOwnOrJid(options.Jid), options.Limit, options.Cursor)).ConfigureAwait(false);
-            return BusinessUtils.ParseCatalogNode(result);
+            var response = await ExecuteWMexQuery<System.Text.Json.JsonElement?>(
+                BuildGetCatalogVariables(CatalogJid(options.Jid), options.Limit, options.Cursor),
+                QueryIds.CATALOG, XWAPaths.xwa_product_catalog_get_product_catalog).ConfigureAwait(false);
+            return BusinessUtils.ParseCatalogGraphQL(response);
         }
 
         /// <summary>Baileys <c>getCollections</c> (own collections when no jid is given; default limit 51).</summary>
         public async Task<CollectionsResult> GetCollections(string? jid = null, int limit = 51)
         {
-            var result = await Query(BuildGetCollectionsNode(NormalizedOwnOrJid(jid), limit)).ConfigureAwait(false);
-            return BusinessUtils.ParseCollectionsNode(result);
+            var response = await ExecuteWMexQuery<System.Text.Json.JsonElement?>(
+                BuildGetCollectionsVariables(CatalogJid(jid), limit),
+                QueryIds.CATALOG_COLLECTIONS, XWAPaths.xwa_product_catalog_get_collections).ConfigureAwait(false);
+            return BusinessUtils.ParseCollectionsGraphQL(response);
         }
 
         /// <summary>Baileys <c>getOrderDetails</c>.</summary>

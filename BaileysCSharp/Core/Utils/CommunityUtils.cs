@@ -18,16 +18,16 @@ namespace BaileysCSharp.Core.Utils
         /// Deviation from Baileys: WhatsApp answers the community metadata query with a <c>group</c> node, not a <c>community</c> node (Baileys v7
         /// throws on that). A <c>community</c> child is parsed as in Baileys; otherwise the <c>group</c> child is parsed with
         /// <see cref="GroupUtils.ExtractGroupMetadata"/> (LID/PN participant fields, <c>parent</c> =&gt; IsCommunity, linked parent, ...).
-        /// Only when neither exists a <see cref="Boom"/> is thrown.
+        /// Without either, the <c>error</c> child is thrown as a <see cref="Boom"/> (#3065).
         /// </remarks>
         public static GroupMetadataModel ExtractCommunityMetadata(BinaryNode result)
         {
             var community = GetBinaryNodeChild(result, "community");
             if (community == null)
             {
-                var group = GetBinaryNodeChild(result, "group")
-                    ?? throw new Boom("Invalid community metadata response: missing <community> or <group> node", new BoomData(500) { Payload = result });
+                // the group parser also surfaces an <error> response and fails on any other shape
                 var meta = GroupUtils.ExtractGroupMetadata(result);
+                var group = GetBinaryNodeChild(result, "group")!;
                 // a community's announcement group is flagged default_sub_community in community nodes; accept it here too
                 if (GetBinaryNodeChild(group, "default_sub_community") != null) meta.IsCommunityAnnounce = true;
                 return meta;

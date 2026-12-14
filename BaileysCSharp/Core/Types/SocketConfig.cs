@@ -33,7 +33,7 @@ namespace BaileysCSharp.Core.Types
         public SocketConfig()
         {
             Browser = Browsers.Ubuntu("Chrome");
-            Version = [2,3000,1057620564];// [2, 3000, 1016692204];
+            Version = [2, 3000, 1058448691];
             Logger = new DefaultLogger { Level = LogLevel.Trace };
             AppStateMacVerification = new AppStateMacVerification();
             ConnectTimeoutMs = 20000;

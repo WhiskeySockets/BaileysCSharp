@@ -30,21 +30,6 @@ namespace BaileysCSharp.Tests.Socket
             .Take(count).Select(ProductImage.FromUrl).ToList();
 
         [Test]
-        public void GetCatalog()
-        {
-            Match("getCatalogDefault", BusinessSocket.BuildGetCatalogNode(Norm(OwnJid), null, null));
-            Match("getCatalogOwnJidLimitCursor", BusinessSocket.BuildGetCatalogNode(Norm("15551234567@s.whatsapp.net"), 25, "abcDEF123cursor"));
-            Match("getCatalogCursorHexLike", BusinessSocket.BuildGetCatalogNode(Norm("15551234567:3@s.whatsapp.net"), 5, "abcdef0123"));
-        }
-
-        [Test]
-        public void GetCollections()
-        {
-            Match("getCollectionsDefault", BusinessSocket.BuildGetCollectionsNode(Norm(OwnJid), 51));
-            Match("getCollectionsOther", BusinessSocket.BuildGetCollectionsNode(Norm("15551234567@s.whatsapp.net"), 20));
-        }
-
-        [Test]
         public void GetOrderDetails() => Match("getOrderDetails", BusinessSocket.BuildGetOrderDetailsNode("1234567890123", "dG9rZW4tYmFzZTY0Cg=="));
 
         [Test]

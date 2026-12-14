@@ -333,6 +333,23 @@ namespace BaileysCSharp.Tests.Socket
         // ================================================================== 5. retry resend
 
         [Test]
+        public async Task Retry_OfAWrappedImage_CarriesTheMediaTypeOfTheInnerMessage()
+        {
+            // upstream #3085 era fix: mediatype is picked after unwrapping view once, ephemeral and caption wrappers
+            using var rig = await ConnectedRig();
+            var device = await rig.Session("150641817182376:2@lid");
+            var wrapped = new Message { EphemeralMessage = new Message.Types.FutureProofMessage { Message = ViewOnce(Image()) } };
+
+            await rig.Socket.RelayMessage(PeerLid, wrapped, new MessageRelayOptions { MessageID = "W1", Participant = new MessageParticipant { Jid = device, Count = 1 } });
+            var stanza = rig.NextMessage();
+            Assert.That(Children(stanza).Where(c => c.tag == "enc").Select(c => c.attrs.GetValueOrDefault("mediatype")), Is.EqualTo(new[] { "image" }));
+
+            await rig.Socket.RelayMessage(PeerLid, ViewOnce(Text()), new MessageRelayOptions { MessageID = "W2", Participant = new MessageParticipant { Jid = device, Count = 1 } });
+            var text = rig.Server.WaitFor(n => n.tag == "message" && n.attrs["id"] == "W2", "the text resend");
+            Assert.That(Child(text, "enc")!.attrs.ContainsKey("mediatype"), Is.False);
+        }
+
+        [Test]
         public async Task Retry_OneToOne_CarriesCountMediaTypeAndDecryptFailOnTheEnc()
         {
             using var rig = await ConnectedRig();

@@ -172,27 +172,42 @@ namespace BaileysCSharp.Core.Socket
             return -1;
         }
 
-        public async Task<NewsletterMetaData> NewsletterCreate(string channelName)
+        /// <summary>Baileys <c>newsletterCreate</c>: creates a channel (without a picture; <c>picture</c> and <c>preview</c> come back null) and returns its metadata.</summary>
+        public async Task<NewsletterMetaData> NewsletterCreate(string channelName, string? description = null)
         {
             var result = await NewsletterWMexQuery(WAWebMexCreateNewsletterJobMutation, new NewsletterVariable()
             {
                 Input = new CreateNewsletterInput()
                 {
                     Name = channelName,
+                    Description = description!,
                 }
             });
+            var created = ParseNewsletterCreateResult(result);
+            EV.Emit(Events.EmitType.Upsert, created);
+            return created;
+        }
+
+        /// <summary>
+        /// The channel of a create response. A response without a channel id (a null create) is a <see cref="Boom"/> instead of a null reference
+        /// later on (#3087); a channel created without a picture or description has those fields null.
+        /// </summary>
+        internal static NewsletterMetaData ParseNewsletterCreateResult(BinaryNode result)
+        {
             var content = GetBinaryNodeChild(result, "result");
+            NewsletterMetaData? created = null;
             if (content != null)
             {
                 var jsonResult = Encoding.UTF8.GetString(content.ToByteArray());
-                var createResult = JsonSerializer.Deserialize<NewsletterActionResult>(jsonResult);
-                if (createResult != null)
-                {
-                    EV.Emit(Events.EmitType.Upsert, createResult.Data.Xwa2NewsletterCreate);
-                    return createResult.Data.Xwa2NewsletterCreate;
-                }
+                created = JsonSerializer.Deserialize<NewsletterActionResult>(jsonResult)?.Data?.Xwa2NewsletterCreate;
             }
-            return default;
+
+            if (created == null || string.IsNullOrEmpty(created.Id))
+            {
+                throw new Boom("Failed to create newsletter, the response has no id", new BoomData(400));
+            }
+
+            return created;
         }
 
 

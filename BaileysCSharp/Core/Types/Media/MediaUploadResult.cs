@@ -22,6 +22,10 @@ namespace BaileysCSharp.Core.Types.Media
         [JsonPropertyName("handle")]
         public string? Handle { get; set; }
 
+        /// <summary>The server-generated thumbnail of a channel image or video (<c>thumbnail_info</c> of the upload response).</summary>
+        [JsonPropertyName("thumbnail_info")]
+        public MediaUploadThumbnailInfo? ThumbnailInfo { get; set; }
+
         /// <summary>Baileys <c>meta_hmac</c> (set for <c>biz-cover-photo</c> uploads).</summary>
         [JsonPropertyName("meta_hmac")]
         public string? MetaHmac { get; set; }
@@ -35,5 +39,15 @@ namespace BaileysCSharp.Core.Types.Media
         [JsonPropertyName("ts")]
         [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
         public long? Ts { get; set; }
+    }
+
+    public class MediaUploadThumbnailInfo
+    {
+        [JsonPropertyName("thumbnail_direct_path")]
+        public string? ThumbnailDirectPath { get; set; }
+
+        /// <summary>Base64 SHA-256 of the server-generated thumbnail.</summary>
+        [JsonPropertyName("thumbnail_sha256")]
+        public string? ThumbnailSha256 { get; set; }
     }
 }

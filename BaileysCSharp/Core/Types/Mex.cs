@@ -23,6 +23,8 @@ namespace BaileysCSharp.Core.Types
         public const string xwa2_fetch_account_reachout_timelock = "xwa2_fetch_account_reachout_timelock";
         public const string xwa2_message_capping_info = "xwa2_message_capping_info";
         public const string xwa2_group_update_property = "xwa2_group_update_property";
+        public const string xwa_product_catalog_get_product_catalog = "xwa_product_catalog_get_product_catalog";
+        public const string xwa_product_catalog_get_collections = "xwa_product_catalog_get_collections";
     }
 
     /// <summary>
@@ -47,6 +49,10 @@ namespace BaileysCSharp.Core.Types
         public const string MESSAGE_CAPPING_INFO = "24503548349331633";
         /// <summary>WAWebMexUpdateGroupPropertyJobMutation.</summary>
         public const string GROUP_UPDATE_PROPERTY = "9418211574894172";
+        /// <summary>WAWebQueryCatalogQuery.</summary>
+        public const string CATALOG = "29516483177936279";
+        /// <summary>WAWebQueryProductCollectionsQuery.</summary>
+        public const string CATALOG_COLLECTIONS = "29398139243143451";
     }
 
     /// <summary>Baileys <c>ReachoutTimelockEnforcementType</c> (a string enum on the wire).</summary>

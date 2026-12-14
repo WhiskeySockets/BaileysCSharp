@@ -1,5 +1,4 @@
-﻿using FFMpegCore;
-using Proto;
+﻿using Proto;
 using SkiaSharp;
 using System.Diagnostics;
 using static Proto.Message.Types;
@@ -48,12 +47,12 @@ namespace BaileysCSharp.Core.Types.Sending.Media
 
         public override async Task Process()
         {
-            byte[] copy = audio.ToArray();
-            audio.Position = 0;
-            var temp = Path.GetTempFileName();
-            File.WriteAllBytes(temp, copy);
-            var mediaInfo = await FFProbe.AnalyseAsync(temp);
-            Seconds = (uint)mediaInfo.Duration.TotalSeconds;
+            // read from the container and frame headers, without decoding (no ffprobe needed); stays 0 when the format is not recognised
+            var duration = await Utils.MediaMessageUtil.GetAudioDuration(audio.ToArray()).ConfigureAwait(false);
+            if (duration is { } seconds)
+            {
+                Seconds = (uint)seconds;
+            }
 
 
             if (Ptt)
@@ -62,7 +61,6 @@ namespace BaileysCSharp.Core.Types.Sending.Media
 
 
             }
-            File.Delete(temp);
         }
 
         public override IMediaMessage ToMediaMessage()

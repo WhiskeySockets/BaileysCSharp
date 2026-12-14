@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using BaileysCSharp.Core.Exceptions;
 using BaileysCSharp.Core.Types.Business;
 using BaileysCSharp.Core.Types.Media;
@@ -54,6 +55,93 @@ namespace BaileysCSharp.Core.Utils
                 Products = products,
                 NextPageCursor = paging != null ? ChildString(paging, "after") : null,
             };
+        }
+
+        // ---------------------------------------------------------------- GraphQL catalog responses (#3081)
+
+        private static JsonElement? Prop(JsonElement? element, string name) =>
+            element is { ValueKind: JsonValueKind.Object } e && e.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null && value.ValueKind != JsonValueKind.Undefined
+                ? value
+                : null;
+
+        private static string? Str(JsonElement? element, string name) => Prop(element, name) is { } v
+            ? v.ValueKind == JsonValueKind.String ? v.GetString() : v.ToString()
+            : null;
+
+        private static bool IsTrue(JsonElement? element, string name) =>
+            Prop(element, name) is { } v && (v.ValueKind == JsonValueKind.True || (v.ValueKind == JsonValueKind.String && v.GetString() == "true"));
+
+        /// <summary>Baileys <c>parseProductGraphQL</c> (WAWebBizParseProductGraphql): a product as the catalog GraphQL queries return it.</summary>
+        public static Product ParseProductGraphQL(JsonElement product)
+        {
+            JsonElement? p = product;
+            JsonElement? image = null;
+            if (Prop(Prop(p, "media"), "images") is { ValueKind: JsonValueKind.Array } images && images.GetArrayLength() > 0)
+            {
+                image = images[0];
+            }
+
+            return new Product
+            {
+                Id = Str(p, "id") ?? "",
+                ImageUrls = new Dictionary<string, string?>
+                {
+                    ["requested"] = Str(image, "request_image_url") ?? "",
+                    ["original"] = Str(image, "original_image_url") ?? "",
+                },
+                ReviewStatus = new Dictionary<string, string?> { ["whatsapp"] = Str(Prop(p, "status_info"), "status") ?? "" },
+                Availability = "in stock",
+                Name = Str(p, "name") ?? "",
+                RetailerId = Str(p, "retailer_id"),
+                Url = Str(p, "url"),
+                Description = Str(p, "description") ?? "",
+                Price = ToNumber(Str(p, "price")),
+                Currency = Str(p, "currency") ?? "",
+                IsHidden = IsTrue(p, "is_hidden"),
+            };
+        }
+
+        /// <summary>Baileys <c>parseCatalogGraphQL</c>: the <c>xwa_product_catalog_get_product_catalog</c> result.</summary>
+        public static CatalogResult ParseCatalogGraphQL(JsonElement? response)
+        {
+            var catalog = Prop(response, "product_catalog");
+            var products = new List<Product>();
+            if (Prop(catalog, "products") is { ValueKind: JsonValueKind.Array } array)
+            {
+                products.AddRange(array.EnumerateArray().Select(ParseProductGraphQL));
+            }
+
+            var after = Str(Prop(catalog, "paging"), "after");
+            return new CatalogResult { Products = products, NextPageCursor = string.IsNullOrEmpty(after) ? null : after };
+        }
+
+        /// <summary>Baileys <c>parseCollectionsGraphQL</c>: the <c>xwa_product_catalog_get_collections</c> result.</summary>
+        public static CollectionsResult ParseCollectionsGraphQL(JsonElement? response)
+        {
+            var result = new CollectionsResult();
+            if (Prop(response, "collections") is { ValueKind: JsonValueKind.Array } array)
+            {
+                foreach (var collection in array.EnumerateArray())
+                {
+                    JsonElement? c = collection;
+                    var products = new List<Product>();
+                    if (Prop(c, "products") is { ValueKind: JsonValueKind.Array } items)
+                    {
+                        products.AddRange(items.EnumerateArray().Select(ParseProductGraphQL));
+                    }
+
+                    var statusInfo = Prop(c, "status_info");
+                    result.Collections.Add(new CatalogCollection
+                    {
+                        Id = Str(c, "id"),
+                        Name = Str(c, "name") ?? "",
+                        Products = products,
+                        Status = new CatalogStatus { Status = Str(statusInfo, "status") ?? "", CanAppeal = IsTrue(statusInfo, "can_appeal") },
+                    });
+                }
+            }
+
+            return result;
         }
 
         /// <summary>Baileys <c>parseCollectionsNode</c>.</summary>

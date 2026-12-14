@@ -209,7 +209,8 @@ namespace BaileysCSharp.Core.Socket
 
         private async Task<bool> OfflinePreview(BinaryNode node)
         {
-            Logger.Info("offline preview received");
+            // only the counts of the preview (not the whole node) are logged
+            Logger.Info(new { attrs = GetBinaryNodeChild(node, "offline_preview")?.attrs }, "offline preview received");
             // keeps requesting batches until the offline end marker (see OfflineBatchRequester); a failed first request is retried, not thrown
             await offlineBatches.StartAsync().ConfigureAwait(false);
             return true;

@@ -955,6 +955,14 @@ namespace BaileysCSharp.Core.Socket
                     msg.MessageStubParameters.Add(isDenied ? "revoked" : "rejected");
                     break;
             }
+
+            // WA Web (WAWebHandleGroupNotification) reads `notify` on every w:gp2 notification as the author's push name; for a join
+            // request that is the only name the requester comes with. Only set on notifications that become a message (#3070).
+            var notify = fullNode.getattr("notify");
+            if (!string.IsNullOrEmpty(notify) && (msg.MessageStubType != 0 || msg.Message != null))
+            {
+                msg.PushName = notify;
+            }
         }
 
 
@@ -1053,23 +1061,23 @@ namespace BaileysCSharp.Core.Socket
                     // correctly set who is asking for the retry
                     key.Participant = !string.IsNullOrEmpty(key.Participant) ? key.Participant : from;
                     var retryNode = GetBinaryNodeChild(node, "retry");
-                    if (!string.IsNullOrEmpty(ids[0]) && !string.IsNullOrEmpty(key.Participant) && RetryManager.WillSendMessageAgain(ids[0], key.Participant))
+                    if (!key.FromMe)
                     {
-                        if (key.FromMe)
+                        Logger.Info(new { node.attrs, key }, "recv retry for not fromMe message");
+                    }
+                    else if (!string.IsNullOrEmpty(key.Participant))
+                    {
+                        var acceptedIds = AcceptRetryIds(ids, key.Participant);
+                        if (acceptedIds.Count > 0)
                         {
-                            RetryManager.UpdateSendMessageAgainCount(ids[0], key.Participant);
-                            Logger.Debug(new { node.attrs, key }, "recv retry request");
+                            Logger.Debug(new { node.attrs, key, ids = acceptedIds }, "recv retry request");
                             // re-sending involves network round trips: run it after the per-JID lock is released
-                            resend = () => SendMessagesAgain(key, ids, retryNode, node);
+                            resend = () => SendMessagesAgain(key, acceptedIds, retryNode, node);
                         }
                         else
                         {
-                            Logger.Info(new { node.attrs, key }, "recv retry for not fromMe message");
+                            Logger.Info(new { node.attrs, key }, "will not send message again, as sent too many times");
                         }
-                    }
-                    else
-                    {
-                        Logger.Info(new { node.attrs, key }, "will not send message again, as sent too many times");
                     }
                 }
             });
@@ -1299,6 +1307,26 @@ namespace BaileysCSharp.Core.Socket
             }
         }
 
+        /// <summary>
+        /// Checks and charges the resend budget once per id of a retry receipt and returns the ids that may be resent. Each id has its own
+        /// budget, so an exhausted first id of a batched receipt does not block the others (#3084).
+        /// </summary>
+        private List<string> AcceptRetryIds(List<string> ids, string participant)
+        {
+            var accepted = new List<string>();
+            foreach (var id in ids)
+            {
+                if (!string.IsNullOrEmpty(id) && RetryManager.WillSendMessageAgain(id, participant))
+                {
+                    RetryManager.UpdateSendMessageAgainCount(id, participant);
+                    accepted.Add(id);
+                }
+            }
+
+            return accepted;
+        }
+
+        /// <summary>Resends the messages of <paramref name="ids"/>, which <see cref="AcceptRetryIds"/> already checked and charged.</summary>
         private async Task SendMessagesAgain(MessageKey key, List<string> ids, BinaryNode? retryNode, BinaryNode receiptNode)
         {
             var remoteJid = key.RemoteJid;
@@ -1455,9 +1483,8 @@ namespace BaileysCSharp.Core.Socket
             for (int i = 0; i < msgs.Count; i++)
             {
                 var msg = msgs[i];
-                if (msg != null && RetryManager.WillSendMessageAgain(ids[i], participant))
+                if (msg != null)
                 {
-                    RetryManager.UpdateSendMessageAgainCount(ids[i], participant);
                     var msgRelayOpts = new MessageRelayOptions()
                     {
                         MessageID = ids[i]

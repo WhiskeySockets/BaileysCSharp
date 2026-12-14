@@ -375,6 +375,7 @@ namespace BaileysCSharp.Core.Utils
                 || content.PollCreationMessageV2 != null
                 || content.PollCreationMessageV3 != null
                 || content.PollCreationMessageV5 != null
+                || content.PollCreationMessageV6 != null
                 || content.PollUpdateMessage != null
                 || content.EventMessage != null
                 || content.EncEventResponseMessage != null
@@ -486,7 +487,8 @@ namespace BaileysCSharp.Core.Utils
                 var isPoll = content?.PollCreationMessage != null
                     || content?.PollCreationMessageV2 != null
                     || content?.PollCreationMessageV3 != null
-                    || content?.PollCreationMessageV5 != null;
+                    || content?.PollCreationMessageV5 != null
+                    || content?.PollCreationMessageV6 != null;
                 if (string.IsNullOrEmpty(key?.Id) || !isPoll) continue;
                 // the key as ToGroupHistoryWebMessageInfo writes it, so a list points at the poll the bundle carries
                 var author = key.FromMe ? null : FirstNonEmpty(key.Participant, msg.Participant);

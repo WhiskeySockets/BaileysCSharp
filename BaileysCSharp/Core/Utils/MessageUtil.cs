@@ -57,7 +57,9 @@ namespace BaileysCSharp.Core.Utils
               content.AssociatedChildMessage ??
               content.PollCreationOptionImageMessage ??
               content.GroupStatusMessage ??
-              content.GroupStatusMessageV2;
+              content.GroupStatusMessageV2 ??
+              // sound stickers: a stickerMessage carrying an audioMessage, wrapped so older clients skip it (#3064)
+              content.AudioStickerMessage;
         }
 
         public static PropertyInfo? GetContentType(Message content)
@@ -140,11 +142,15 @@ namespace BaileysCSharp.Core.Utils
                     StanzaId = quoted.Key.Id,
                     QuotedMessage = quotedMsg,
                 };
-                // if a participant is quoted, then it must be a group
-                // hence, remoteJid of group must also be entered
-                if (jid != quoted?.Key?.RemoteJid)
+                // WAWebMsgModel.msgContextInfo only sets remoteJid when the quote comes from another chat (a group or status quoted in a
+                // private reply). A device suffix or the LID/PN alias of the same 1:1 chat is not another chat, and mobile clients drop the
+                // quote when it is set (#3091).
+                var quotedChat = quoted.Key.RemoteJid;
+                var isSameChat = new[] { quotedChat, quoted.Key.RemoteJidAlt }
+                    .Any(chat => !string.IsNullOrEmpty(chat) && JidNormalizedUser(chat) == JidNormalizedUser(jid));
+                if (!string.IsNullOrEmpty(quotedChat) && !isSameChat)
                 {
-                    contextInfo.RemoteJid = quoted.Key.RemoteJid;
+                    contextInfo.RemoteJid = quotedChat;
                 }
                 // upstream sets it on the inner message, so a view once wrapper does not hide it
                 (NormalizeMessageContent(message) ?? message).SetContextInfo(contextInfo);
@@ -487,6 +493,9 @@ namespace BaileysCSharp.Core.Utils
             var requiresDurationComputation = mediaType == "Audio" && uploadData.Seconds == 0;
             var requiresThumbnailComputation = (mediaType == "Image" || mediaType == "Video") && uploadData.JpegThumbnail == null;
 
+            // duration and display size of a video, read from the MP4 when the caller left any of them out (the thumbnail step reads them too)
+            var requiresVideoMetadata = mediaType == "Video" && (uploadData.Seconds == 0 || uploadData.Width == 0 || uploadData.Height == 0);
+
             var requiresWaveformProcessing = mediaType == "Audio" && uploadData.Ptt;
             var requiresAudioBackground = options?.BackgroundColor != null && mediaType == "Audio" && uploadData.Ptt;
             var requiresOriginalForSomeProcessing = requiresDurationComputation || requiresThumbnailComputation;
@@ -502,7 +511,7 @@ namespace BaileysCSharp.Core.Utils
                 TimeOutMs = options.MediaUploadTimeoutMs
             });
 
-            if (requiresDurationComputation)
+            if (requiresDurationComputation || (requiresVideoMetadata && !requiresThumbnailComputation))
             {
                 await message.Process();
             }

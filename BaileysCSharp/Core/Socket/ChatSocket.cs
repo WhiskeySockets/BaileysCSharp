@@ -646,7 +646,8 @@ namespace BaileysCSharp.Core.Socket
             var me = Creds?.Me;
             if (type == WAPresence.Available || type == WAPresence.Unavailable)
             {
-                if (me?.Name == null)
+                // a presence without a name is encoded as a bare <presence/>, which the server reads as "available" (#3088)
+                if (string.IsNullOrEmpty(me?.Name))
                 {
                     Logger.Warn("no name present, ignoring presence update requests...");
                     return;

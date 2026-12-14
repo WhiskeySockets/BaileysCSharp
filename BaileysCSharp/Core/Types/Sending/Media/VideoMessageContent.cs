@@ -18,7 +18,10 @@ namespace BaileysCSharp.Core.Types.Sending.Media
 
         public string Caption { get; set; }
         public byte[] JpegThumbnail { get; set; }
+        /// <summary>Duration in seconds; read from the file when 0, as are <see cref="Width"/> and <see cref="Height"/>.</summary>
         public uint Seconds { get; set; }
+        public uint Width { get; set; }
+        public uint Height { get; set; }
         public ulong FileLength { get; set; }
         public string Mimetype { get; set; }
         public bool GifPlayback { get; set; }
@@ -48,16 +51,29 @@ namespace BaileysCSharp.Core.Types.Sending.Media
 
         public override async Task Process()
         {
-            byte[] copy = video.ToArray();
-            video.Position = 0;
+            // without these the recipient sees no duration and a guessed bubble shape until the video downloads (#3083);
+            // values the caller set win, and the dimensions are taken together (set one and the file's pair is not mixed in)
+            if (Seconds != 0 && Width != 0 && Height != 0)
+            {
+                return;
+            }
 
+            var metadata = await Utils.MediaMessageUtil.GetVideoMetadata(video.ToArray()).ConfigureAwait(false);
+            if (metadata is not { } found)
+            {
+                return;
+            }
 
+            if (Seconds == 0 && found.Seconds is { } seconds)
+            {
+                Seconds = seconds;
+            }
 
-            var temp = Path.GetTempFileName();
-            File.WriteAllBytes(temp, copy);
-            var mediaInfo = await FFProbe.AnalyseAsync(temp);
-            File.Delete(temp);
-            Seconds = (uint)mediaInfo.Duration.TotalSeconds;
+            if (Width == 0 && Height == 0)
+            {
+                Width = found.Width ?? 0;
+                Height = found.Height ?? 0;
+            }
         }
 
         public override IMediaMessage ToMediaMessage()
@@ -68,6 +84,8 @@ namespace BaileysCSharp.Core.Types.Sending.Media
                 Mimetype = Mimetype ?? "video/mp4",
                 MediaKeyTimestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
                 Seconds = Seconds,
+                Width = Width,
+                Height = Height,
                 JpegThumbnail = JpegThumbnail.ToByteString(),
                 ThumbnailDirectPath = ThumbnailDirectPath,
                 ThumbnailEncSha256 = ThumbnailEncSha256.ToByteString(),

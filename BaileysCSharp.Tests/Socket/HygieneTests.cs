@@ -12,7 +12,7 @@ namespace BaileysCSharp.Tests.Socket
         [Test]
         public void DefaultVersion_MatchesBaileys()
         {
-            Assert.That(new SocketConfig().Version, Is.EqualTo(new uint[] { 2, 3000, 1057620564 }));
+            Assert.That(new SocketConfig().Version, Is.EqualTo(new uint[] { 2, 3000, 1058448691 }));
         }
 
         [Test]

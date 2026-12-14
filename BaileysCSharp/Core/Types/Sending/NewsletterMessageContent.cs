@@ -37,9 +37,12 @@ namespace BaileysCSharp.Core.Types.Sending
         public string? Mimetype { get; set; }
         public string? Caption { get; set; }
         public string? FileName { get; set; }
+        /// <summary>Duration in seconds. Read from the file when not set (audio, video, gif); so are <see cref="Width"/> and <see cref="Height"/> of a video.</summary>
         public uint? Seconds { get; set; }
         public uint? Width { get; set; }
         public uint? Height { get; set; }
+        /// <summary>Sticker only: whether the WebP is animated. Detected from the file when not set; an explicit value wins.</summary>
+        public bool? IsAnimated { get; set; }
         public byte[]? JpegThumbnail { get; set; }
         public ContextInfo? ContextInfo { get; set; }
 

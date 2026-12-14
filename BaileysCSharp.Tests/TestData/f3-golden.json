@@ -825,7 +825,7 @@
       "media": ""
     },
     "pollV5": {
-      "type": "text",
+      "type": "poll",
       "media": ""
     },
     "pollUpdate": {
